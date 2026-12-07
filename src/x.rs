@@ -584,6 +584,25 @@ impl X {
         let _ = self.c.flush();
     }
 
+    /// The theme NIRUWM publishes on the root window (`_NIRUWM_THEME`).
+    pub fn root_theme(&self) -> Option<String> {
+        let r = self
+            .c
+            .get_property(
+                false,
+                self.root,
+                self.atoms.niruwm_theme,
+                AtomEnum::ANY,
+                0,
+                64,
+            )
+            .ok()?
+            .reply()
+            .ok()?;
+        let s = String::from_utf8(r.value).ok()?;
+        (!s.is_empty()).then_some(s)
+    }
+
     /// Xft.dpi from the X resources, when set.
     pub fn xft_dpi(&self) -> Option<f32> {
         let r = self

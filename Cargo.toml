@@ -18,6 +18,7 @@ fancy-regex = "0.14"
 serde_json = "1"
 toml = "0.8"
 libc = "0.2"
+nirukit = { git = "https://github.com/nirucon/nirukit", tag = "v0.5.0" }
 
 [profile.release]
 lto = true

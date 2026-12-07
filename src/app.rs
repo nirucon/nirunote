@@ -436,7 +436,6 @@ impl App {
     pub fn new(opts: Options, started: Instant) -> Res<Self> {
         let store = Store::open(settings::settings_path());
         let prefs = Prefs::load(&store);
-        let pal = theme::resolve(&prefs.theme);
         let (mut gx, mut gy, mut gw, mut gh) = (0, 0, 1000, 760);
         if let Some(Value::Bytes(b)) = store.get("geometry") {
             if let Some((x, y, w, h)) = settings::geometry_rect(b) {
@@ -444,6 +443,7 @@ impl App {
             }
         }
         let x = X::open(gx as i16, gy as i16, gw as u16, gh as u16, APP)?;
+        let pal = theme::resolve(&prefs.theme, x.root_theme().as_deref());
         let scale = x.xft_dpi().unwrap_or(96.0) / 96.0;
         let mut fonts = Fonts::new();
         let first_faces: &[u8] = if opts.read_only || opts.preview {
@@ -892,7 +892,9 @@ impl App {
         }
         let p = theme::theme_paths();
         let mut dirs: Vec<PathBuf> = Vec::new();
-        for f in [&p.appearance, &p.config, &p.kitty] {
+        // The folder of the theme files (`themes/NAME.toml`) as well.
+        let user_themes = p.base.join("niruwm/themes/x");
+        for f in [&p.appearance, &p.config, &p.kitty, &user_themes] {
             if let Some(d) = f.parent() {
                 if d.is_dir() && !dirs.iter().any(|x| x == d) {
                     dirs.push(d.to_path_buf());
@@ -924,7 +926,7 @@ impl App {
     }
 
     fn apply_theme(&mut self) {
-        self.pal = theme::resolve(&self.prefs.theme);
+        self.pal = theme::resolve(&self.prefs.theme, self.x.root_theme().as_deref());
         self.ed.pt = self.prefs.font_size as f32;
         self.pv.theme_epoch += 1;
         self.pv.invalidate();

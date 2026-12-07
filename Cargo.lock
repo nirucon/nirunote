@@ -299,6 +299,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "nirukit"
+version = "0.5.0"
+source = "git+https://github.com/nirucon/nirukit?tag=v0.5.0#2415b1fda547def63b7f7be09effe5130cf139a5"
+dependencies = [
+ "ab_glyph",
+ "libc",
+ "toml",
+ "x11rb",
+]
+
+[[package]]
 name = "nirunote"
 version = "1.1.0"
 dependencies = [
@@ -307,6 +318,7 @@ dependencies = [
  "gif",
  "image-webp",
  "libc",
+ "nirukit",
  "png",
  "resvg",
  "serde_json",

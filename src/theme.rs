@@ -1,7 +1,12 @@
 //! Colours: the built-in Dark, Light and Satie palettes and "Follow NIRUX",
-//! which reads the NIRUX terminal theme (`~/.config/nirux/theme/kitty.conf`)
-//! and the optional `[colors]` of `~/.config/niruwm/appearance.toml`, then
-//! repairs contrast, exactly as NIRUNOTE 0.7 did.
+//! which follows the window manager's theme: the theme NIRUWM publishes on
+//! the root window (`_NIRUWM_THEME`), else `theme` in
+//! `~/.config/niruwm/config.toml`, read with NIRUKIT the way every NIRUX app
+//! reads it (built-in themes, `~/.config/niruwm/themes/NAME.toml`, the
+//! `[colors]` of `~/.config/niruwm/appearance.toml`), then contrast is
+//! repaired. Only where no NIRU theme can be found (no NIRUWM running and no
+//! NIRUWM configuration) does it read the terminal theme
+//! (`~/.config/nirux/theme/kitty.conf`) as NIRUNOTE 1.1 and earlier did.
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +106,8 @@ pub fn config_home() -> PathBuf {
 }
 
 pub struct ThemePaths {
+    /// The configuration folder (`~/.config`).
+    pub base: PathBuf,
     pub appearance: PathBuf,
     pub config: PathBuf,
     pub kitty: PathBuf,
@@ -109,6 +116,7 @@ pub struct ThemePaths {
 pub fn theme_paths() -> ThemePaths {
     let c = config_home();
     ThemePaths {
+        base: c.clone(),
         appearance: c.join("niruwm/appearance.toml"),
         config: c.join("niruwm/config.toml"),
         kitty: c.join("nirux/theme/kitty.conf"),
@@ -230,9 +238,42 @@ fn read_kitty(path: &Path) -> std::collections::HashMap<String, String> {
     colors
 }
 
-/// The "Follow NIRUX" palette.
-pub fn load_nirux_palette(paths: &ThemePaths) -> Palette {
-    let kitty = read_kitty(&paths.kitty);
+/// The NIRU theme's colours in NIRUNOTE's roles: the theme's background,
+/// text, muted text, border and focus colour; the status colours for red,
+/// green and yellow; blue, magenta and cyan from the built-in Dark or
+/// Light palette. Contrast is repaired afterwards like every palette.
+fn from_niru(t: &nirukit::theme::Palette) -> Palette {
+    let base = if t.light { LIGHT } else { DARK };
+    let mut p = base;
+    p.bg = t.background;
+    p.fg = t.foreground;
+    p.muted = t.muted;
+    p.border = mix(t.background, t.muted, 0.55);
+    p.accent = t.accent;
+    p.select = t.border;
+    p.panel = mix(t.background, t.foreground, 0.035);
+    p.red = t.error;
+    p.green = t.success;
+    p.yellow = t.warning;
+    p
+}
+
+/// True when a NIRU theme can be found: NIRUWM published one, or there is
+/// a NIRUWM configuration.
+pub fn niru_theme_known(paths: &ThemePaths, root: Option<&str>) -> bool {
+    root.is_some_and(|r| !r.is_empty()) || paths.config.exists()
+}
+
+/// The "Follow NIRUX" palette: the window manager's theme (`root` is the
+/// name on the root window, if any), else the terminal theme.
+pub fn load_nirux_palette(paths: &ThemePaths, root: Option<&str>) -> Palette {
+    let niru = niru_theme_known(paths, root)
+        .then(|| nirukit::theme::load_from(&paths.base, root.filter(|r| !r.is_empty())));
+    let kitty = if niru.is_some() {
+        Default::default()
+    } else {
+        read_kitty(&paths.kitty)
+    };
     let appearance = std::fs::read_to_string(&paths.appearance)
         .ok()
         .and_then(|t| t.parse::<toml::Table>().ok());
@@ -242,7 +283,7 @@ pub fn load_nirux_palette(paths: &ThemePaths) -> Palette {
         .and_then(|c| c.as_table())
         .cloned()
         .unwrap_or_default();
-    let mut p = DARK;
+    let mut p = niru.as_ref().map_or(DARK, |t| from_niru(&t.palette));
     let k = |key: &str| kitty.get(key).and_then(|v| parse_hex(v));
     if !kitty.is_empty() {
         let bg = k("background").unwrap_or(p.bg);
@@ -297,6 +338,11 @@ pub fn load_nirux_palette(paths: &ThemePaths) -> Palette {
     if contrast(p.select, p.fg) < 3.0 {
         p.select = mix(p.bg, p.accent, 0.30);
     }
+    // A theme's focus colour may be a quiet frame colour (NIRU Noir's is a
+    // dark grey); links and headings need it readable.
+    if contrast(p.bg, p.accent) < 3.0 {
+        p.accent = mix(p.accent, p.fg, 0.45);
+    }
     for c in [
         &mut p.red,
         &mut p.green,
@@ -314,10 +360,11 @@ pub fn load_nirux_palette(paths: &ThemePaths) -> Palette {
     p
 }
 
-/// The palette of a theme name ("dark", "light", "satie", "Follow NIRUX").
-pub fn resolve(theme: &str) -> Palette {
+/// The palette of a theme name ("dark", "light", "satie", "Follow NIRUX");
+/// `root` is the theme NIRUWM publishes on the root window.
+pub fn resolve(theme: &str, root: Option<&str>) -> Palette {
     if theme == FOLLOW {
-        load_nirux_palette(&theme_paths())
+        load_nirux_palette(&theme_paths(), root)
     } else {
         palette_for(theme)
     }
@@ -358,19 +405,71 @@ mod tests {
         .unwrap();
         std::fs::write(dir.join("niruwm/appearance.toml"), "[font]\nsize = 14\n").unwrap();
         let paths = ThemePaths {
+            base: dir.clone(),
             appearance: dir.join("niruwm/appearance.toml"),
             config: dir.join("niruwm/config.toml"),
             kitty: dir.join("nirux/theme/kitty.conf"),
         };
-        assert_eq!(load_nirux_palette(&paths).bg, 0x101010);
+        // No NIRUWM running and no NIRUWM configuration: the terminal theme.
+        assert_eq!(load_nirux_palette(&paths, None).bg, 0x101010);
         std::fs::write(dir.join("niruwm/appearance.toml"), "not valid = [").unwrap();
-        assert_eq!(load_nirux_palette(&paths).bg, 0x101010);
+        assert_eq!(load_nirux_palette(&paths, None).bg, 0x101010);
         std::fs::write(
             dir.join("niruwm/appearance.toml"),
             "[colors]\nbackground = \"203040\"\n",
         )
         .unwrap();
-        assert_eq!(load_nirux_palette(&paths).bg, 0x203040);
+        assert_eq!(load_nirux_palette(&paths, None).bg, 0x203040);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn nirux_palette_follows_the_window_manager_theme() {
+        let dir = std::env::temp_dir().join(format!("nirunote-wm-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("nirux/theme")).unwrap();
+        std::fs::create_dir_all(dir.join("niruwm/themes")).unwrap();
+        // A stale terminal theme must not win over the window manager's.
+        std::fs::write(
+            dir.join("nirux/theme/kitty.conf"),
+            "background #101010\nforeground #eeeeee\n",
+        )
+        .unwrap();
+        let paths = ThemePaths {
+            base: dir.clone(),
+            appearance: dir.join("niruwm/appearance.toml"),
+            config: dir.join("niruwm/config.toml"),
+            kitty: dir.join("nirux/theme/kitty.conf"),
+        };
+        // The theme on the root window.
+        let nord = load_nirux_palette(&paths, Some("niru-nord"));
+        assert_eq!(
+            (nord.bg, nord.fg, nord.accent),
+            (0x2e3440, 0xeceff4, 0x88c0d0)
+        );
+        // The configured theme, and a user theme file.
+        std::fs::write(dir.join("niruwm/config.toml"), "theme = \"mine\"\n").unwrap();
+        std::fs::write(
+            dir.join("niruwm/themes/mine.toml"),
+            "background = \"171c20\"\nforeground = \"eadbc3\"\nmuted = \"aa9f92\"\nborder = \"3b3835\"\nfocus = \"e0a84e\"\n",
+        )
+        .unwrap();
+        let mine = load_nirux_palette(&paths, None);
+        assert_eq!(
+            (mine.bg, mine.fg, mine.select),
+            (0x171c20, 0xeadbc3, 0x3b3835)
+        );
+        // The root window wins over the configuration; appearance colours
+        // still apply on top.
+        std::fs::write(
+            dir.join("niruwm/appearance.toml"),
+            "[colors]\nbackground = \"203040\"\n",
+        )
+        .unwrap();
+        assert_eq!(load_nirux_palette(&paths, Some("niru-noir")).bg, 0x203040);
+        // Noir's focus colour is a dark grey: made readable for links.
+        std::fs::write(dir.join("niruwm/appearance.toml"), "").unwrap();
+        let noir = load_nirux_palette(&paths, Some("niru-noir"));
+        assert!(contrast(noir.bg, noir.accent) >= 3.0);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
