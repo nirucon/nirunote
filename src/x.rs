@@ -602,28 +602,6 @@ impl X {
         let s = String::from_utf8(r.value).ok()?;
         (!s.is_empty()).then_some(s)
     }
-
-    /// Xft.dpi from the X resources, when set.
-    pub fn xft_dpi(&self) -> Option<f32> {
-        let r = self
-            .c
-            .get_property(
-                false,
-                self.root,
-                AtomEnum::RESOURCE_MANAGER,
-                AtomEnum::STRING,
-                0,
-                1 << 16,
-            )
-            .ok()?
-            .reply()
-            .ok()?;
-        let text = String::from_utf8_lossy(&r.value).to_string();
-        text.lines()
-            .find_map(|l| l.strip_prefix("Xft.dpi:"))
-            .and_then(|v| v.trim().parse::<f32>().ok())
-            .filter(|v| (48.0..=480.0).contains(v))
-    }
 }
 
 // ------------------------------------------------------------ selections

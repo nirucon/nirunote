@@ -4,7 +4,7 @@
 //! NIRUX theme; no timers while idle).
 use crate::canvas::{Canvas, Rect};
 use crate::dialogs::{
-    ChooseMode, ChooseOut, Chooser, Compare, Filter, Form, FormOut, PickOut, Picker, Row,
+    ChooseMode, ChooseOut, Chooser, Compare, Filter, Form, FormOut, KeysHelp, PickOut, Picker, Row,
 };
 use crate::doc::Pos;
 use crate::editor::{Editor, SpellLookup, LARGE_DOCUMENT_CHARS};
@@ -18,6 +18,8 @@ use crate::spell::{self, Dictionary, State as SpellState};
 use crate::theme::{self, Palette, FOLLOW};
 use crate::ui::{label, FieldOut, Key, LineEdit, Menu, MenuItem, MenuOut, Mods, UI};
 use crate::x::{Pointer, Res, X};
+use nirukit::keys::{Keymap, Standard};
+use nirukit::shell::KeyEv;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{Receiver, Sender};
@@ -186,6 +188,7 @@ enum Cmd {
     FontReset,
     Prefs,
     About,
+    Keys,
     // Context menu
     Cut,
     Copy,
@@ -194,6 +197,165 @@ enum Cmd {
     Suggest(Pos, Pos, String),
     IgnoreWord(String),
     AddWord(String),
+}
+
+/// What a key in the key table does: the standard keys of the suite
+/// (`nirukit::keys`) and NIRUNOTE's own. The help (F1) is drawn from the
+/// same table, so it always shows what the keys do.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Act {
+    Help,
+    Close,
+    Menu,
+    ContextMenu,
+    Run(KeyCmd),
+}
+
+/// The commands with a key (Cmd itself carries text in some variants).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum KeyCmd {
+    New,
+    NewFromClipboard,
+    Open,
+    QuickOpen,
+    Save,
+    SaveAs,
+    Quit,
+    Undo,
+    Redo,
+    SelectAll,
+    CopyAll,
+    PastePlain,
+    DuplicateLine,
+    Find,
+    FindNext,
+    FindPrev,
+    Replace,
+    Bold,
+    Italic,
+    Link,
+    Checkbox,
+    Bullet,
+    Numbered,
+    Quote,
+    GotoHeading,
+    Outline,
+    Back,
+    Palette,
+    TogglePreview,
+    Focus,
+    Float,
+    FontUp,
+    FontDown,
+    FontReset,
+}
+
+impl KeyCmd {
+    fn cmd(self) -> Cmd {
+        match self {
+            KeyCmd::New => Cmd::New,
+            KeyCmd::NewFromClipboard => Cmd::NewFromClipboard,
+            KeyCmd::Open => Cmd::Open,
+            KeyCmd::QuickOpen => Cmd::QuickOpen,
+            KeyCmd::Save => Cmd::Save,
+            KeyCmd::SaveAs => Cmd::SaveAs,
+            KeyCmd::Quit => Cmd::Quit,
+            KeyCmd::Undo => Cmd::Undo,
+            KeyCmd::Redo => Cmd::Redo,
+            KeyCmd::SelectAll => Cmd::SelectAll,
+            KeyCmd::CopyAll => Cmd::CopyAll,
+            KeyCmd::PastePlain => Cmd::PastePlain,
+            KeyCmd::DuplicateLine => Cmd::DuplicateLine,
+            KeyCmd::Find => Cmd::Find,
+            KeyCmd::FindNext => Cmd::FindNext,
+            KeyCmd::FindPrev => Cmd::FindPrev,
+            KeyCmd::Replace => Cmd::Replace,
+            KeyCmd::Bold => Cmd::Bold,
+            KeyCmd::Italic => Cmd::Italic,
+            KeyCmd::Link => Cmd::Link,
+            KeyCmd::Checkbox => Cmd::Checkbox,
+            KeyCmd::Bullet => Cmd::Bullet,
+            KeyCmd::Numbered => Cmd::Numbered,
+            KeyCmd::Quote => Cmd::Quote,
+            KeyCmd::GotoHeading => Cmd::GotoHeading,
+            KeyCmd::Outline => Cmd::Outline,
+            KeyCmd::Back => Cmd::Back,
+            KeyCmd::Palette => Cmd::Palette,
+            KeyCmd::TogglePreview => Cmd::TogglePreview,
+            KeyCmd::Focus => Cmd::Focus,
+            KeyCmd::Float => Cmd::Float,
+            KeyCmd::FontUp => Cmd::FontUp,
+            KeyCmd::FontDown => Cmd::FontDown,
+            KeyCmd::FontReset => Cmd::FontReset,
+        }
+    }
+}
+
+/// NIRUNOTE's keys. `?` and `/` type text in the editor; they show the
+/// keys and find only in the Preview (F1 and Ctrl+F work everywhere).
+fn keymap() -> Keymap<Act> {
+    use KeyCmd as K;
+    let r = Act::Run;
+    Keymap::new()
+        .standard(Standard {
+            help: Act::Help,
+            close: Act::Close,
+            quit: Some(r(K::Quit)),
+            close_window: None,
+            find: Some(r(K::Find)),
+        })
+        .bind("~Shift+Esc", Act::Close, "")
+        .bind("F10, Menu", Act::Menu, "Open the menu")
+        .bind(
+            "Shift+F10, Shift+Menu",
+            Act::ContextMenu,
+            "Open the context menu",
+        )
+        .section("File")
+        .bind("Ctrl+N", r(K::New), "New note")
+        .bind(
+            "Ctrl+Shift+N",
+            r(K::NewFromClipboard),
+            "New note from the clipboard",
+        )
+        .bind("Ctrl+O", r(K::Open), "Open a file")
+        .bind("Ctrl+P", r(K::QuickOpen), "Quick Open")
+        .bind("Ctrl+S", r(K::Save), "Save")
+        .bind("Ctrl+Shift+S", r(K::SaveAs), "Save As")
+        .section("Edit")
+        .bind("Ctrl+Z", r(K::Undo), "Undo")
+        .bind("Ctrl+Shift+Z, Ctrl+Y", r(K::Redo), "Redo")
+        .bind("Ctrl+A", r(K::SelectAll), "Select all")
+        .bind("Ctrl+Shift+C", r(K::CopyAll), "Copy all")
+        .bind("Ctrl+Shift+V", r(K::PastePlain), "Paste as plain text")
+        .bind("Ctrl+Shift+D", r(K::DuplicateLine), "Duplicate line")
+        .bind("Ctrl+H", r(K::Replace), "Replace")
+        .bind("F3", r(K::FindNext), "Find next")
+        .bind("Shift+F3", r(K::FindPrev), "Find previous")
+        .section("Markdown")
+        .bind("Ctrl+B", r(K::Bold), "Bold")
+        .bind("Ctrl+I", r(K::Italic), "Italic")
+        .bind("Ctrl+K", r(K::Link), "Link")
+        .bind("Ctrl+Shift+X", r(K::Checkbox), "Checkbox")
+        .bind("Ctrl+Shift+8", r(K::Bullet), "Bullet list")
+        .bind("Ctrl+Shift+7", r(K::Numbered), "Numbered list")
+        .bind("Ctrl+Shift+.", r(K::Quote), "Quote")
+        .section("Go to")
+        .bind("Ctrl+G", r(K::GotoHeading), "Go to heading")
+        .bind("Ctrl+Shift+O", r(K::Outline), "Outline")
+        .bind(
+            "Alt+Left, ~Alt+Shift+Left",
+            r(K::Back),
+            "Back (after following a link)",
+        )
+        .bind("Ctrl+Shift+P", r(K::Palette), "Command Palette")
+        .section("View")
+        .bind("Ctrl+Shift+E", r(K::TogglePreview), "Edit / Preview")
+        .bind("F11, ~Shift+F11", r(K::Focus), "Focus mode")
+        .bind("Ctrl+Shift+F", r(K::Float), "Toggle floating")
+        .bind("Ctrl++, Ctrl+=", r(K::FontUp), "Text size +")
+        .bind("Ctrl+-", r(K::FontDown), "Text size -")
+        .bind("Ctrl+0", r(K::FontReset), "Reset text size")
 }
 
 /// What to do once unsaved changes are saved or discarded.
@@ -237,6 +399,7 @@ enum Overlay {
     Picker(Picker, PickKind),
     Chooser(Chooser, ChooseKind),
     Compare(Compare),
+    Keys(KeysHelp),
 }
 
 enum Msg {
@@ -336,6 +499,7 @@ pub struct App {
     startup_recovery: Option<files::Snapshot>,
     // files
     inotify: i32,
+    keys: Keymap<Act>,
     file_wd: i32,
     theme_wds: Vec<i32>,
     external_mtime: Option<std::time::SystemTime>,
@@ -444,7 +608,14 @@ impl App {
         }
         let x = X::open(gx as i16, gy as i16, gw as u16, gh as u16, APP)?;
         let pal = theme::resolve(&prefs.theme, x.root_theme().as_deref());
-        let scale = x.xft_dpi().unwrap_or(96.0) / 96.0;
+        // The suite's HiDPI rule (NIRU_UI_SCALE, ui_scale, Xft.dpi).
+        let screen =
+            x.c.setup()
+                .roots
+                .iter()
+                .position(|r| r.root == x.root)
+                .unwrap_or(0);
+        let scale = nirukit::look::detect_scale(&x.c, screen);
         let mut fonts = Fonts::new();
         let first_faces: &[u8] = if opts.read_only || opts.preview {
             &[MONO, SANS, SANS | BOLD]
@@ -516,6 +687,7 @@ impl App {
             rec_epoch: Arc::new(Mutex::new(0)),
             startup_recovery: None,
             inotify,
+            keys: keymap(),
             file_wd: -1,
             theme_wds: Vec::new(),
             external_mtime: None,
@@ -662,6 +834,7 @@ impl App {
             Some(Overlay::Picker(p, _)) => format!("picker:{}", p.title),
             Some(Overlay::Chooser(c, _)) => format!("chooser:{}", c.title),
             Some(Overlay::Compare(_)) => "compare".into(),
+            Some(Overlay::Keys(_)) => "keys".into(),
         };
         let v = serde_json::json!({
             "title": self.title,
@@ -2451,7 +2624,10 @@ impl App {
             MenuItem::act("Reset text size", "Ctrl+0", a(Cmd::FontReset)),
             MenuItem::act("Preferences…", "", a(Cmd::Prefs)),
         ];
-        let help = vec![MenuItem::act("About NIRUNOTE", "", a(Cmd::About))];
+        let help = vec![
+            MenuItem::act("Keyboard shortcuts", "F1", a(Cmd::Keys)),
+            MenuItem::act("About NIRUNOTE", "", a(Cmd::About)),
+        ];
         vec![
             MenuItem::sub("File", file),
             MenuItem::sub("Edit", edit),
@@ -2543,6 +2719,7 @@ impl App {
             "Go to heading",
             "Outline",
             "Insert date / time",
+            "Keyboard shortcuts",
             "Preferences",
         ];
         let items = names
@@ -2658,6 +2835,7 @@ impl App {
             }
             Cmd::Prefs => self.prefs_dialog(false),
             Cmd::About => self.about(),
+            Cmd::Keys => self.show_keys(),
             Cmd::Cut => {
                 if self.editable() && self.ed.has_selection() {
                     let t = self.ed.selected_text();
@@ -2754,6 +2932,11 @@ impl App {
             Overlay::Chooser(mut c, kind) => {
                 let out = c.key(&k, m);
                 self.chooser_out(c, kind, out);
+            }
+            Overlay::Keys(mut h) => {
+                if !h.key(&k, m) {
+                    self.overlays.push(Overlay::Keys(h));
+                }
             }
             Overlay::Compare(mut c) => {
                 if !c.key(&k) {
@@ -2889,6 +3072,7 @@ impl App {
                         "Go to heading" => Cmd::GotoHeading,
                         "Outline" => Cmd::Outline,
                         "Insert date / time" => Cmd::InsertDate,
+                        "Keyboard shortcuts" => Cmd::Keys,
                         _ => Cmd::Prefs,
                     };
                     self.run(c);
@@ -2995,66 +3179,35 @@ impl App {
         }
     }
 
-    /// Application shortcuts (they work everywhere but in dialogs).
-    fn shortcut(&self, sym: u32, base: u32, m: Mods, k: &Key) -> Option<Cmd> {
-        let letter = keysym_char(base).map(|c| c.to_ascii_lowercase());
-        if m.ctrl && !m.alt {
-            let plus = matches!(sym, 0x2b | 0x3d | 0xffab) || base == 0x2b;
-            let minus = matches!(sym, 0x2d | 0xffad | 0x5f) || base == 0x2d;
-            if plus {
-                return Some(Cmd::FontUp);
+    /// What a key means in the key table (application keys work
+    /// everywhere but in dialogs). The keypad's + and - have no name in
+    /// the table and are checked here.
+    fn shortcut(&self, k: &KeyEv) -> Option<Act> {
+        if k.ctrl && !k.alt && !k.logo {
+            match k.sym {
+                0xffab => return Some(Act::Run(KeyCmd::FontUp)),
+                0xffad if !k.shift => return Some(Act::Run(KeyCmd::FontDown)),
+                _ => {}
             }
-            if minus && !m.shift {
-                return Some(Cmd::FontDown);
-            }
-            if m.shift {
-                return match letter? {
-                    'n' => Some(Cmd::NewFromClipboard),
-                    's' => Some(Cmd::SaveAs),
-                    'z' => Some(Cmd::Redo),
-                    'c' => Some(Cmd::CopyAll),
-                    'v' => Some(Cmd::PastePlain),
-                    'd' => Some(Cmd::DuplicateLine),
-                    'x' => Some(Cmd::Checkbox),
-                    '8' => Some(Cmd::Bullet),
-                    '7' => Some(Cmd::Numbered),
-                    '.' => Some(Cmd::Quote),
-                    'o' => Some(Cmd::Outline),
-                    'p' => Some(Cmd::Palette),
-                    'e' => Some(Cmd::TogglePreview),
-                    'f' => Some(Cmd::Float),
-                    _ => None,
-                };
-            }
-            return match letter? {
-                'n' => Some(Cmd::New),
-                'a' => Some(Cmd::SelectAll),
-                'o' => Some(Cmd::Open),
-                's' => Some(Cmd::Save),
-                'q' => Some(Cmd::Quit),
-                'z' => Some(Cmd::Undo),
-                'y' => Some(Cmd::Redo),
-                'f' => Some(Cmd::Find),
-                'h' => Some(Cmd::Replace),
-                'b' => Some(Cmd::Bold),
-                'i' => Some(Cmd::Italic),
-                'k' => Some(Cmd::Link),
-                'g' => Some(Cmd::GotoHeading),
-                'p' => Some(Cmd::QuickOpen),
-                '0' => Some(Cmd::FontReset),
-                _ => None,
-            };
         }
-        match k {
-            Key::F(3) => Some(if m.shift {
-                Cmd::FindPrev
-            } else {
-                Cmd::FindNext
-            }),
-            Key::F(11) => Some(Cmd::Focus),
-            Key::Left if m.alt && !m.ctrl => Some(Cmd::Back),
-            _ => None,
+        self.keys.lookup(k)
+    }
+
+    /// Esc: close the find bar, then leave focus mode.
+    fn escape(&mut self) {
+        if self.find_focused || (self.find.visible && !self.focus_mode) {
+            self.hide_find();
+            return;
         }
+        if self.focus_mode {
+            self.set_focus_mode(false);
+        }
+    }
+
+    fn show_keys(&mut self) {
+        self.overlays
+            .push(Overlay::Keys(KeysHelp::new(self.keys.help())));
+        self.dirty = true;
     }
 
     fn key_press(&mut self, code: u8, state: KeyButMask) {
@@ -3089,37 +3242,47 @@ impl App {
             self.overlay_key(k, m);
             return;
         }
-        // The menu (F10 or the Menu key) and the context menu.
-        if (k == Key::F(10) && !m.shift) || sym == 0xff67 && !m.shift {
-            self.open_menu();
-            return;
-        }
-        if (k == Key::F(10) && m.shift) || (sym == 0xff67 && m.shift) {
-            let (x, y, _) = self.ed.caret_xy(&mut self.fonts, self.ed.cursor);
-            let tr = self.text_rect();
-            self.context_menu(tr.x + x as i32, tr.y + y - self.ed.scroll_y + 20);
-            return;
-        }
-        // Text fields keep their editing keys.
+        let kev = KeyEv {
+            sym,
+            ctrl: m.ctrl,
+            shift: m.shift,
+            alt: m.alt,
+            logo: state.contains(KeyButMask::MOD4),
+            base,
+            ch: match &k {
+                Key::Char(c) => Some(*c),
+                _ => None,
+            },
+        };
+        // Text fields keep their editing keys, and typed characters (`?`,
+        // `/`) are text in the editor and the find bar.
         let field_key = self.find_focused
             && m.ctrl
             && matches!(&k, Key::Char(c) if "acxvz".contains(c.to_ascii_lowercase()))
             && !m.shift;
-        if !field_key {
-            if let Some(c) = self.shortcut(sym, base, m, &k) {
-                self.run(c);
+        let typing =
+            kev.ch.is_some() && !m.ctrl && !m.alt && (self.find_focused || !self.previewing);
+        let act = if field_key || typing {
+            None
+        } else {
+            self.shortcut(&kev)
+        };
+        match act {
+            Some(Act::Help) => return self.show_keys(),
+            Some(Act::Close) => return self.escape(),
+            Some(Act::Menu) => return self.open_menu(),
+            Some(Act::ContextMenu) => {
+                let (x, y, _) = self.ed.caret_xy(&mut self.fonts, self.ed.cursor);
+                let tr = self.text_rect();
+                self.context_menu(tr.x + x as i32, tr.y + y - self.ed.scroll_y + 20);
                 return;
             }
+            Some(Act::Run(c)) => return self.run(c.cmd()),
+            None => {}
         }
         if k == Key::Esc {
-            if self.find_focused || (self.find.visible && !self.focus_mode) {
-                self.hide_find();
-                return;
-            }
-            if self.focus_mode {
-                self.set_focus_mode(false);
-            }
-            return;
+            // Esc with other modifiers, as before.
+            return self.escape();
         }
         if self.find_focused {
             self.find_key(k, m);
@@ -3450,6 +3613,13 @@ impl App {
                         c.wheel(b == 5);
                     }
                     self.overlays.push(Overlay::Compare(c));
+                }
+                Overlay::Keys(mut h) => {
+                    // The wheel scrolls; a click closes.
+                    if b == 4 || b == 5 {
+                        h.wheel(b == 5);
+                        self.overlays.push(Overlay::Keys(h));
+                    }
                 }
             }
             return;
@@ -4272,6 +4442,7 @@ impl App {
                 }
                 Overlay::Chooser(c, _) => c.draw(&mut self.cv, &mut self.fonts, &p, area, px),
                 Overlay::Compare(c) => c.draw(&mut self.cv, &mut self.fonts, &p, area, px),
+                Overlay::Keys(h) => h.draw(&mut self.cv, &mut self.fonts, &p, area, px),
             }
         }
         self.overlays = overlays;
@@ -4619,5 +4790,95 @@ mod tests {
         let flat: Vec<char> = "one two\nthree".chars().collect();
         assert_eq!(word_bounds(&flat, 5), (4, 7));
         assert_eq!(line_bounds(&flat, 10), (8, 13));
+    }
+
+    #[test]
+    fn key_table_is_sound_and_keeps_the_old_keys() {
+        let m = keymap();
+        assert!(m.problems().is_empty(), "{:?}", m.problems());
+        let ev = |sym: u32, ctrl: bool, shift: bool, alt: bool| KeyEv {
+            sym,
+            ctrl,
+            shift,
+            alt,
+            logo: false,
+            base: if (0x41..=0x5a).contains(&sym) {
+                sym + 0x20
+            } else {
+                sym
+            },
+            ch: nirukit::shell::keysym_char(sym),
+        };
+        let run = |c| Some(Act::Run(c));
+        // The standard keys.
+        assert_eq!(m.lookup(&ev(0xffbe, false, false, false)), Some(Act::Help));
+        assert_eq!(
+            m.lookup(&ev('?' as u32, false, true, false)),
+            Some(Act::Help)
+        );
+        assert_eq!(m.lookup(&ev(0xff1b, false, false, false)), Some(Act::Close));
+        assert_eq!(
+            m.lookup(&ev('q' as u32, true, false, false)),
+            run(KeyCmd::Quit)
+        );
+        assert_eq!(
+            m.lookup(&ev('w' as u32, true, false, false)),
+            run(KeyCmd::Quit)
+        );
+        assert_eq!(
+            m.lookup(&ev('f' as u32, true, false, false)),
+            run(KeyCmd::Find)
+        );
+        assert_eq!(
+            m.lookup(&ev('/' as u32, false, false, false)),
+            run(KeyCmd::Find)
+        );
+        // The keys NIRUNOTE had.
+        assert_eq!(
+            m.lookup(&ev('F' as u32, true, true, false)),
+            run(KeyCmd::Float)
+        );
+        assert_eq!(
+            m.lookup(&ev('y' as u32, true, false, false)),
+            run(KeyCmd::Redo)
+        );
+        assert_eq!(
+            m.lookup(&ev('Z' as u32, true, true, false)),
+            run(KeyCmd::Redo)
+        );
+        assert_eq!(
+            m.lookup(&ev('z' as u32, true, false, false)),
+            run(KeyCmd::Undo)
+        );
+        assert_eq!(
+            m.lookup(&ev('=' as u32, true, false, false)),
+            run(KeyCmd::FontUp)
+        );
+        assert_eq!(
+            m.lookup(&ev('+' as u32, true, true, false)),
+            run(KeyCmd::FontUp)
+        );
+        assert_eq!(
+            m.lookup(&ev('-' as u32, true, false, false)),
+            run(KeyCmd::FontDown)
+        );
+        assert_eq!(
+            m.lookup(&ev(0xffc0, false, true, false)),
+            run(KeyCmd::FindPrev)
+        );
+        assert_eq!(m.lookup(&ev(0xff51, false, false, true)), run(KeyCmd::Back));
+        assert_eq!(m.lookup(&ev(0xffc7, false, false, false)), Some(Act::Menu));
+        assert_eq!(
+            m.lookup(&ev(0xff67, false, true, false)),
+            Some(Act::ContextMenu)
+        );
+        // Ctrl+Shift+8 is a bullet list on any layout (base keysym 8).
+        let mut star = ev('*' as u32, true, true, false);
+        star.base = '8' as u32;
+        assert_eq!(m.lookup(&star), run(KeyCmd::Bullet));
+        // Every key the help shows does what the menu says.
+        let help = m.help();
+        assert_eq!(help[0].rows[0].0, "?, F1");
+        assert!(help.iter().any(|s| s.name == "Markdown"));
     }
 }

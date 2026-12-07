@@ -1348,3 +1348,163 @@ impl Compare {
         );
     }
 }
+
+/// The keys, drawn from the key table the keyboard is dispatched with
+/// (`nirukit::keys::Keymap::help`), so the help and the bindings cannot
+/// drift apart. `?`, `F1`, `Esc`, `Enter` or `q` closes it.
+pub struct KeysHelp {
+    lines: Vec<HelpLine>,
+    scroll: usize,
+    rows_visible: usize,
+}
+
+enum HelpLine {
+    Section(&'static str),
+    Row(String, &'static str),
+    Gap,
+}
+
+impl KeysHelp {
+    pub fn new(sections: Vec<nirukit::keys::HelpSection>) -> Self {
+        let mut lines = Vec::new();
+        for (i, s) in sections.into_iter().enumerate() {
+            if i > 0 {
+                lines.push(HelpLine::Gap);
+            }
+            lines.push(HelpLine::Section(s.name));
+            for (k, h) in s.rows {
+                lines.push(HelpLine::Row(k, h));
+            }
+        }
+        KeysHelp {
+            lines,
+            scroll: 0,
+            rows_visible: 1,
+        }
+    }
+
+    fn max_scroll(&self) -> usize {
+        self.lines.len().saturating_sub(self.rows_visible)
+    }
+
+    /// true closes.
+    pub fn key(&mut self, k: &Key, m: Mods) -> bool {
+        let max = self.max_scroll();
+        match k {
+            Key::Esc | Key::Enter | Key::F(1) => return true,
+            Key::Char('?') | Key::Char('q') if !m.ctrl && !m.alt => return true,
+            Key::Char('q') | Key::Char('w') if m.ctrl => return true,
+            Key::Down => self.scroll = (self.scroll + 1).min(max),
+            Key::Up => self.scroll = self.scroll.saturating_sub(1),
+            Key::PageDown | Key::Char(' ') => {
+                self.scroll = (self.scroll + self.rows_visible).min(max)
+            }
+            Key::PageUp => self.scroll = self.scroll.saturating_sub(self.rows_visible),
+            Key::Home => self.scroll = 0,
+            Key::End => self.scroll = max,
+            _ => {}
+        }
+        false
+    }
+
+    pub fn wheel(&mut self, down: bool) {
+        let max = self.max_scroll();
+        self.scroll = if down {
+            (self.scroll + 3).min(max)
+        } else {
+            self.scroll.saturating_sub(3)
+        };
+    }
+
+    pub fn draw(&mut self, cv: &mut Canvas, fonts: &mut Fonts, p: &Palette, area: Rect, px: f32) {
+        let rh = (px * 1.6) as i32;
+        let th = (px * 2.2) as i32;
+        let pad = (px * 1.1) as i32;
+        let mut keys_w = 0f32;
+        let mut help_w = 0f32;
+        for l in &self.lines {
+            if let HelpLine::Row(k, h) = l {
+                keys_w = keys_w.max(fonts.width(UI, px, k));
+                help_w = help_w.max(fonts.width(UI, px, h));
+            }
+        }
+        let gap = (px * 1.6) as i32;
+        let want_w = keys_w.ceil() as i32 + gap + help_w.ceil() as i32 + 2 * pad;
+        let want_h = th + self.lines.len() as i32 * rh + th + 2 * pad;
+        let w = want_w.clamp(200.min(area.w - 20), (area.w - 20).max(1));
+        let h = want_h.min(area.h - 20).max(th * 3);
+        let r = Rect::new(area.x + (area.w - w) / 2, area.y + (area.h - h) / 2, w, h);
+        cv.fill(r.inset(-1), p.border);
+        cv.fill(r, p.bg);
+        label(
+            cv,
+            fonts,
+            UI | BOLD,
+            px,
+            Rect::new(r.x + pad, r.y + pad / 2, w - 2 * pad, th),
+            "Keyboard shortcuts",
+            p.fg,
+            0,
+        );
+        let body = Rect::new(r.x + pad, r.y + pad / 2 + th, w - 2 * pad, h - pad - 2 * th);
+        self.rows_visible = (body.h / rh).max(1) as usize;
+        self.scroll = self.scroll.min(self.max_scroll());
+        let keys_col = (keys_w.ceil() as i32).min(body.w / 2);
+        cv.set_clip(body);
+        for (i, l) in self
+            .lines
+            .iter()
+            .enumerate()
+            .skip(self.scroll)
+            .take(self.rows_visible + 1)
+        {
+            let y = body.y + (i - self.scroll) as i32 * rh;
+            match l {
+                HelpLine::Section(s) => {
+                    label(
+                        cv,
+                        fonts,
+                        UI,
+                        px,
+                        Rect::new(body.x, y, body.w, rh),
+                        s,
+                        p.accent,
+                        0,
+                    );
+                }
+                HelpLine::Row(k, h) => {
+                    label(
+                        cv,
+                        fonts,
+                        UI,
+                        px,
+                        Rect::new(body.x, y, keys_col, rh),
+                        k,
+                        p.fg,
+                        0,
+                    );
+                    let hx = body.x + keys_col + gap;
+                    let hr = Rect::new(hx, y, (body.x + body.w - hx).max(0), rh);
+                    label(cv, fonts, UI, px, hr, h, p.muted, 0);
+                }
+                HelpLine::Gap => {}
+            }
+        }
+        cv.reset_clip();
+        let hint = if self.max_scroll() > 0 {
+            "Esc closes · Up and Down scroll"
+        } else {
+            "Esc closes"
+        };
+        label(
+            cv,
+            fonts,
+            UI,
+            px,
+            Rect::new(r.x + pad, r.y + h - th - pad / 2, w - 2 * pad, th),
+            hint,
+            p.muted,
+            2,
+        );
+    }
+}

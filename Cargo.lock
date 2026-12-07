@@ -311,7 +311,7 @@ dependencies = [
 
 [[package]]
 name = "nirunote"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "ab_glyph",
  "fancy-regex",

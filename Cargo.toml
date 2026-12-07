@@ -1,8 +1,8 @@
 [package]
 name = "nirunote"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2021"
-rust-version = "1.82"
+rust-version = "1.85"
 license = "MIT"
 description = "Fast, light Markdown editor of the NIRU suite, with a styled preview"
 

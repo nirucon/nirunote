@@ -58,7 +58,8 @@ The caret does not blink, so an idle window wakes up only for events.
 - A read-only viewer (`--read-only`) and opening at a heading (`--heading`),
   used by `nirux manual`.
 - Dark, light and Satie themes, plus **Follow NIRUX** when NIRUX is
-  detected (live when the NIRUX theme changes); focus mode and configurable
+  detected: the window manager's theme, read with NIRUKIT like every NIRUX
+  app (live when the theme changes); focus mode and configurable
   writing width (Narrow, Normal, Wide, Full width).
 - Find/replace (find also works in the Preview, `F3` / `Shift+F3` for
   next / previous, `Tab` reaches every control of the find bar), heading
@@ -171,16 +172,17 @@ match it.
 | `Ctrl+N` / `Ctrl+Shift+N` | New / new from clipboard |
 | `Ctrl+O` / `Ctrl+P` | Open / Quick Open |
 | `Ctrl+S` / `Ctrl+Shift+S` | Save / Save As |
-| `Ctrl+Q` | Quit |
+| `F1` (`?` in the Preview) | Show the keys (drawn from the key table) |
+| `Ctrl+Q` / `Ctrl+W` | Quit |
 | `Ctrl+Z` / `Ctrl+Shift+Z` (or `Ctrl+Y`) | Undo / redo |
 | `Ctrl+X` / `Ctrl+C` / `Ctrl+V` | Cut / copy / paste (also `Shift+Delete`, `Ctrl+Insert`, `Shift+Insert`, middle click) |
 | `Ctrl+A` | Select all |
 | `Ctrl+Shift+C` | Copy all |
 | `Ctrl+Shift+V` | Paste as plain text |
 | `Ctrl+Shift+D` | Duplicate line |
-| `Ctrl+F` / `Ctrl+H` | Find / replace (find only in the Preview) |
+| `Ctrl+F` (`/` in the Preview) / `Ctrl+H` | Find / replace (find only in the Preview) |
 | `F3` / `Shift+F3` | Find next / previous |
-| `Esc` | Close the find bar, leave focus mode |
+| `Esc` | Close the top layer: a dialog or menu, the find bar, then focus mode |
 | `Ctrl+B` / `Ctrl+I` / `Ctrl+K` | Bold / italic / link |
 | `Ctrl+Shift+X` | Toggle checkbox |
 | `Ctrl+Shift+8` / `Ctrl+Shift+7` / `Ctrl+Shift+.` | Bullet list / numbered list / quote |
@@ -205,7 +207,8 @@ current-line highlight, text size) and **View → Preferences…**. The default
 theme is Follow NIRUX when NIRUX is detected, dark otherwise. The default
 save folder is `~/Documents`. The editor uses the `monospace` font and the
 Preview `sans-serif`, as fontconfig resolves them; the size is in points
-(17 by default) and follows `Xft.dpi`.
+(17 by default) and follows the suite's HiDPI scale: `NIRU_UI_SCALE`, else
+`ui_scale` in `~/.config/niruwm/appearance.toml`, else `Xft.dpi`.
 
 ## Files and paths
 

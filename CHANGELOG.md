@@ -1,3 +1,26 @@
+## Unreleased (p5-kit): 1.2.0
+
+- **Follow NIRUX follows the window manager's theme**, not the terminal's
+  `kitty.conf`: the theme NIRUWM publishes on the root window, else `theme`
+  in `~/.config/niruwm/config.toml`, read with NIRUKIT the way every NIRUX
+  app reads it (the built-in themes, `~/.config/niruwm/themes/NAME.toml` and
+  the `[colors]` of `appearance.toml`), live when it changes. Links and
+  headings take the theme's focus colour (made readable where it is a quiet
+  frame colour, as in NIRU Noir), the selection its border colour, red,
+  green and yellow its status colours. `kitty.conf` is read only where no
+  NIRU theme can be found (no NIRUWM running and no NIRUWM configuration).
+- **The suite's key standard** (NIRUKIT `keys`): `F1` shows the keys, drawn
+  from the same table the keyboard is dispatched with (also Help, Keyboard
+  shortcuts and the command palette); `?` shows them and `/` finds in the
+  Preview (in the editor they stay text); `Ctrl+W` quits like `Ctrl+Q`;
+  `Esc` closes the top layer. Every earlier key works as before; new on top:
+  `Ctrl+8`, `Ctrl+7`, `Ctrl+.`, `Ctrl+Shift+0` and `Ctrl+Shift+-` now do what
+  their `Ctrl+Shift` or plain forms did.
+- HiDPI follows the suite's rule (`NIRU_UI_SCALE`, `ui_scale` in
+  `appearance.toml`, `Xft.dpi`), now limited to 0.75 to 2.5.
+- NIRUKIT is a dependency (theme, keys, scale); the release binary grows
+  from 4,922,224 to 4,987,688 bytes.
+
 ## 1.1.0 (2026-12-07): Session handoff
 
 - With NIRUX's `nirux handoff HOST` (NIRULINK 0.2) the open note comes over
