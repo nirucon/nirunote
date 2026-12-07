@@ -80,6 +80,9 @@ The caret does not blink, so an idle window wakes up only for events.
   once when there are no unsaved edits (always in the viewer), otherwise
   NIRUNOTE asks.
 - A separate scratchpad instance (`--scratchpad`) with its own note file.
+- Session handoff (NIRUX `nirux handoff HOST`, NIRULINK): the open note
+  opens on the other machine at the same line, column and scroll, in the
+  preview if it was shown. Unsaved text is not sent.
 - Everything works from the keyboard, including the menu (`F10`), the
   context menu (`Shift+F10`), the file chooser and every dialog. Files can
   be dropped on the window.

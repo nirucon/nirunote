@@ -1,3 +1,19 @@
+## 1.1.0 (2026-12-07): Session handoff
+
+- With NIRUX's `nirux handoff HOST` (NIRULINK 0.2) the open note comes over
+  to the machine you sit at: the same note (named relative to the home
+  folder), at the same line, column and scroll, in the preview if it was
+  shown. NIRUNOTE answers NIRULINK's app contract on its own socket
+  (`$XDG_RUNTIME_DIR/nirulink/app/PID.sock`, 0600); the state is updated
+  only when it changes, so the window stays idle. Unsaved text is never
+  sent (autosave keeps the note on disk current); the state says whether
+  the note had unsaved changes. A note that is not on the target opens
+  nothing; the scratchpad keeps its own note.
+- Tests: a unit round trip, and the X11 test dumps a window over the socket
+  and starts a second window from that state.
+- Release binary 4,847,752 to 4,922,208 bytes; first frame, memory and idle
+  CPU unchanged (20 to 21 ms, about 14.3 MB, 0 ticks in 3 s).
+
 ## 1.0.0 (2026-11-22): Rewritten in Rust, 12 times faster to open
 
 NIRUNOTE is now one small static Rust program that draws its own X11 window

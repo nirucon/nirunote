@@ -3,7 +3,7 @@
 # editing and saving, undo, recovery after a crash, find and replace, the
 # Markdown helpers, Preview, links and Back, Quick Open, Outline, the
 # read-only viewer with --heading, the scratchpad, settings in the Qt file,
-# the clipboard and the unsaved-changes prompt.
+# the clipboard, the unsaved-changes prompt and the session handoff.
 # Usage: tests/xvfb.sh PATH/TO/nirunote [DISPLAY_NUMBER]
 set -eu
 BIN=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
@@ -12,8 +12,9 @@ PIDS=""
 cleanup() { for p in $PIDS; do kill "$p" 2>/dev/null || true; done; rm -rf "$SB"; }
 trap cleanup EXIT INT TERM
 export HOME="$SB/home" XDG_CONFIG_HOME="$SB/config" XDG_STATE_HOME="$SB/state"
-export XDG_CACHE_HOME="$SB/cache" XDG_DATA_HOME="$SB/data"
-mkdir -p "$HOME/Documents" "$XDG_CONFIG_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME"
+export XDG_CACHE_HOME="$SB/cache" XDG_DATA_HOME="$SB/data" XDG_RUNTIME_DIR="$SB/run"
+mkdir -p "$HOME/Documents" "$XDG_CONFIG_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME" "$XDG_RUNTIME_DIR"
+chmod 700 "$XDG_RUNTIME_DIR"
 HERE=$(cd "$(dirname "$0")" && pwd)
 cp "$HERE/fixtures/showcase.md" "$HOME/Documents/showcase.md"
 D=:${2:-$((70 + $$ % 20))}
@@ -233,4 +234,46 @@ k Left Left shift+F10 Down Return
 k ctrl+q
 k Left Return
 echo "spelling ok"
+# --- Session handoff (NIRULINK): the dump names the note and the cursor;
+# a window started with that state opens the note at the same place. -----
+start "$DOC/showcase.md"
+k ctrl+Home Down Down Down Down End
+cur=$(j cursor)
+python3 - "$XDG_RUNTIME_DIR/nirulink/app/$P.sock" >"$SB/handoff.json" <<'PY'
+import json, socket, struct, sys
+s = socket.socket(socket.AF_UNIX); s.settimeout(2); s.connect(sys.argv[1])
+b = json.dumps({"op": "handoff.dump", "v": 1}).encode(); s.sendall(struct.pack(">I", len(b)) + b)
+d = b""
+while len(d) < 4 or len(d) < 4 + struct.unpack(">I", d[:4])[0]:
+    c = s.recv(65536)
+    if not c: break
+    d += c
+print(json.dumps(json.loads(d[4:])))
+PY
+python3 - "$SB/handoff.json" "$cur" <<'PY' || fail "handoff dump: $(cat "$SB/handoff.json")"
+import json, sys
+d = json.load(open(sys.argv[1])); st = d["windows"][0]["state"]
+assert d["app"] == "nirunote", d
+assert st["path"] == "~/Documents/showcase.md", st
+assert str([st["line"], st["col"]]) == sys.argv[2], (st, sys.argv[2])
+assert d["paths"] == [{"path": "~/Documents/showcase.md"}], d
+PY
+quit
+mkdir -p "$XDG_RUNTIME_DIR/nirulink/in"; chmod 700 "$XDG_RUNTIME_DIR/nirulink/in"
+python3 - "$SB/handoff.json" "$XDG_RUNTIME_DIR/nirulink/in/note.json" <<'PY'
+import json, os, sys, time
+st = json.load(open(sys.argv[1]))["windows"][0]["state"]
+fd = os.open(sys.argv[2], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+os.write(fd, json.dumps({"v": 1, "source": "void3", "created": int(time.time()), "options": {},
+    "files": {}, "apps": [{"app": "nirunote", "state": st}]}).encode())
+os.close(fd)
+PY
+export NIRULINK_RESTORE="$XDG_RUNTIME_DIR/nirulink/in/note.json"
+start --new
+unset NIRULINK_RESTORE
+[ "$(j path)" = "$DOC/showcase.md" ] || fail "handoff opened $(j path)"
+[ "$(j cursor)" = "$cur" ] || fail "handoff cursor $(j cursor), wanted $cur"
+[ ! -e "$XDG_RUNTIME_DIR/nirulink/in/note.json" ] || fail "restore file not used up"
+quit
+echo "session handoff ok"
 echo "PASS"

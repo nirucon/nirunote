@@ -48,6 +48,8 @@ pub struct Options {
     pub new: bool,
     pub file: Option<String>,
     pub heading: Option<String>,
+    /// Line, column and scroll handed over from another machine.
+    pub cursor: Option<(usize, usize, i32)>,
 }
 
 /// Everything in Preferences, with the keys and defaults of NIRUNOTE 0.7.
@@ -372,6 +374,10 @@ pub struct App {
     shown: bool,
     dead: Option<u32>,
     state_file: Option<PathBuf>,
+    /// The NIRULINK handoff state and socket.
+    handoff: crate::handoff::Shared,
+    handoff_key: Option<(Option<PathBuf>, usize, usize, i32, bool, bool)>,
+    _handoff_server: Option<crate::nirulink_contract::Server>,
 }
 
 fn wake_fd() -> i32 {
@@ -543,7 +549,11 @@ impl App {
             shown: false,
             dead: None,
             state_file: std::env::var_os("NIRUNOTE_STATE").map(PathBuf::from),
+            handoff: Default::default(),
+            handoff_key: None,
+            _handoff_server: None,
         };
+        app._handoff_server = crate::handoff::serve(app.handoff.clone());
         app.init_spell();
         app.configure_theme_watch();
         if app.opts.scratchpad {
@@ -601,6 +611,15 @@ impl App {
                 self.open_at_heading(h);
             }
         }
+        if let (Some((line, col, scroll)), Some(_)) = (o.cursor, &self.path) {
+            let p = self.ed.doc.clamp(Pos::new(line, col));
+            self.ed.set_cursor(p, false);
+            let tr = self.text_rect();
+            self.ed.width = tr.w;
+            self.ed.view_h = tr.h;
+            self.ed.sync(&mut self.fonts);
+            self.ed.scroll_y = scroll.min(self.ed.max_scroll());
+        }
         self.update_stats();
     }
 
@@ -610,6 +629,26 @@ impl App {
 
     fn s(&self, v: i32) -> i32 {
         (v as f32 * self.scale).round() as i32
+    }
+
+    /// The handoff state for the contract thread, when it changed.
+    fn share_handoff_state(&mut self) {
+        let key = (
+            self.path.clone(),
+            self.ed.cursor.line,
+            self.ed.cursor.col,
+            self.ed.scroll_y,
+            self.previewing,
+            self.is_modified(),
+        );
+        if self.handoff_key.as_ref() == Some(&key) {
+            return;
+        }
+        let v = crate::handoff::state(key.0.as_deref(), key.1, key.2, key.3, key.4, key.5);
+        if let Ok(mut s) = self.handoff.lock() {
+            *s = v;
+        }
+        self.handoff_key = Some(key);
     }
 
     /// For the end-to-end test: what the window shows, after every frame
@@ -4077,6 +4116,7 @@ impl App {
                 self.x.present(&self.cv)?;
                 self.dirty = false;
                 self.dump_state();
+                self.share_handoff_state();
                 if !self.shown {
                     self.shown = true;
                     if std::env::var_os("NIRUNOTE_TIMING").is_some() {

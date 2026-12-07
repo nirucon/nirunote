@@ -8,9 +8,11 @@ mod doc;
 mod editor;
 mod files;
 mod fonts;
+mod handoff;
 mod images;
 mod logo;
 mod markdown;
+mod nirulink_contract;
 mod preview;
 mod settings;
 mod spell;
@@ -165,6 +167,9 @@ fn spell_self_test() -> i32 {
 
 fn main() {
     let started = std::time::Instant::now();
+    // A handoff from another machine (`nirux handoff`): taken before any
+    // thread exists, since it changes the environment.
+    let handed = nirulink_contract::take_restore(handoff::APP);
     let argv: Vec<String> = std::env::args().skip(1).collect();
     // Probes for installers and wrappers never open a window.
     if argv.iter().any(|a| a == "--spell-self-test") {
@@ -201,7 +206,7 @@ fn main() {
         println!("{USAGE}");
         return;
     }
-    let opts = app::Options {
+    let mut opts = app::Options {
         read_only: a.read_only && !a.scratchpad,
         scratchpad: a.scratchpad,
         preview: a.preview,
@@ -209,7 +214,21 @@ fn main() {
         new: a.new,
         file: a.open.clone().or_else(|| a.files.first().cloned()),
         heading: a.heading.clone(),
+        cursor: None,
     };
+    if let Some(r) = &handed {
+        let s = handoff::start(r);
+        if let Some(f) = s.file {
+            // The scratchpad keeps its own note; any other window opens
+            // the note it had.
+            if !opts.scratchpad {
+                opts.file = Some(f.to_string_lossy().into_owned());
+                opts.new = false;
+            }
+            opts.preview |= s.preview;
+            opts.cursor = s.cursor;
+        }
+    }
     match app::App::new(opts, started).and_then(|mut w| w.run_loop()) {
         Ok(()) => {}
         Err(e) => {
