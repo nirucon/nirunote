@@ -1,4 +1,4 @@
-## Unreleased (p5-kit): 1.2.0
+## 1.2.0 (2026-12-07): The suite's key standard and HiDPI
 
 - **Follow NIRUX follows the window manager's theme**, not the terminal's
   `kitty.conf`: the theme NIRUWM publishes on the root window, else `theme`
