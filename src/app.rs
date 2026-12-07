@@ -305,9 +305,15 @@ fn keymap() -> Keymap<Act> {
             find: Some(r(K::Find)),
         })
         .bind("~Shift+Esc", Act::Close, "")
-        .bind("F10, Menu", Act::Menu, "Open the menu")
+        // F10 and Menu open the menus with Ctrl or Alt held too, as before.
         .bind(
-            "Shift+F10, Shift+Menu",
+            "F10, Menu, ~Ctrl+F10, ~Alt+F10, ~Ctrl+Alt+F10, ~Ctrl+Menu, ~Alt+Menu, ~Ctrl+Alt+Menu",
+            Act::Menu,
+            "Open the menu",
+        )
+        .bind(
+            "Shift+F10, Shift+Menu, ~Ctrl+Shift+F10, ~Alt+Shift+F10, ~Ctrl+Alt+Shift+F10, \
+             ~Ctrl+Shift+Menu, ~Alt+Shift+Menu, ~Ctrl+Alt+Shift+Menu",
             Act::ContextMenu,
             "Open the context menu",
         )
@@ -330,8 +336,13 @@ fn keymap() -> Keymap<Act> {
         .bind("Ctrl+Shift+V", r(K::PastePlain), "Paste as plain text")
         .bind("Ctrl+Shift+D", r(K::DuplicateLine), "Duplicate line")
         .bind("Ctrl+H", r(K::Replace), "Replace")
-        .bind("F3", r(K::FindNext), "Find next")
-        .bind("Shift+F3", r(K::FindPrev), "Find previous")
+        // F3 and F11 also worked with Alt (and Ctrl+Alt) held.
+        .bind("F3, ~Alt+F3, ~Ctrl+Alt+F3", r(K::FindNext), "Find next")
+        .bind(
+            "Shift+F3, ~Alt+Shift+F3, ~Ctrl+Alt+Shift+F3",
+            r(K::FindPrev),
+            "Find previous",
+        )
         .section("Markdown")
         .bind("Ctrl+B", r(K::Bold), "Bold")
         .bind("Ctrl+I", r(K::Italic), "Italic")
@@ -351,9 +362,15 @@ fn keymap() -> Keymap<Act> {
         .bind("Ctrl+Shift+P", r(K::Palette), "Command Palette")
         .section("View")
         .bind("Ctrl+Shift+E", r(K::TogglePreview), "Edit / Preview")
-        .bind("F11, ~Shift+F11", r(K::Focus), "Focus mode")
+        .bind(
+            "F11, ~Shift+F11, ~Alt+F11, ~Alt+Shift+F11, ~Ctrl+Alt+F11, ~Ctrl+Alt+Shift+F11",
+            r(K::Focus),
+            "Focus mode",
+        )
         .bind("Ctrl+Shift+F", r(K::Float), "Toggle floating")
-        .bind("Ctrl++, Ctrl+=", r(K::FontUp), "Text size +")
+        // The key with + on it, with Shift too (Ctrl+Shift++ on a Nordic
+        // layout), as before.
+        .bind("Ctrl++, Ctrl+=, ~Ctrl+Shift++", r(K::FontUp), "Text size +")
         .bind("Ctrl+-", r(K::FontDown), "Text size -")
         .bind("Ctrl+0", r(K::FontReset), "Reset text size")
 }
@@ -3247,7 +3264,8 @@ impl App {
             ctrl: m.ctrl,
             shift: m.shift,
             alt: m.alt,
-            logo: state.contains(KeyButMask::MOD4),
+            // Super never mattered to NIRUNOTE's keys (as before).
+            logo: false,
             base,
             ch: match &k {
                 Key::Char(c) => Some(*c),
@@ -4876,6 +4894,45 @@ mod tests {
         let mut star = ev('*' as u32, true, true, false);
         star.base = '8' as u32;
         assert_eq!(m.lookup(&star), run(KeyCmd::Bullet));
+        // Keys restored as they worked before the table (hidden aliases).
+        let mut plus = ev('?' as u32, true, true, false);
+        plus.base = '+' as u32; // Ctrl+Shift++ on a Nordic layout
+        assert_eq!(m.lookup(&plus), run(KeyCmd::FontUp));
+        assert_eq!(
+            m.lookup(&ev(0xffc0, false, false, true)),
+            run(KeyCmd::FindNext)
+        );
+        assert_eq!(
+            m.lookup(&ev(0xffc0, true, false, true)),
+            run(KeyCmd::FindNext)
+        );
+        assert_eq!(
+            m.lookup(&ev(0xffc0, false, true, true)),
+            run(KeyCmd::FindPrev)
+        );
+        assert_eq!(
+            m.lookup(&ev(0xffc8, false, false, true)),
+            run(KeyCmd::Focus)
+        );
+        assert_eq!(m.lookup(&ev(0xffc8, true, true, true)), run(KeyCmd::Focus));
+        assert_eq!(m.lookup(&ev(0xffc7, true, false, false)), Some(Act::Menu));
+        assert_eq!(m.lookup(&ev(0xff67, true, false, true)), Some(Act::Menu));
+        assert_eq!(
+            m.lookup(&ev(0xffc7, false, true, true)),
+            Some(Act::ContextMenu)
+        );
+        // Not before, not now: Ctrl+Shift+0, Ctrl+Shift+-, Ctrl+F3.
+        let mut paren = ev(')' as u32, true, true, false);
+        paren.base = '0' as u32;
+        assert_eq!(m.lookup(&paren), None);
+        let mut under = ev('_' as u32, true, true, false);
+        under.base = '-' as u32;
+        assert_eq!(m.lookup(&under), None);
+        assert_eq!(m.lookup(&ev(0xffc0, true, false, false)), None);
+        assert_eq!(
+            m.lookup(&ev('0' as u32, true, false, false)),
+            run(KeyCmd::FontReset)
+        );
         // Every key the help shows does what the menu says.
         let help = m.help();
         assert_eq!(help[0].rows[0].0, "?, F1");

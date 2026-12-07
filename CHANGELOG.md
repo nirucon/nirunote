@@ -13,9 +13,12 @@
   from the same table the keyboard is dispatched with (also Help, Keyboard
   shortcuts and the command palette); `?` shows them and `/` finds in the
   Preview (in the editor they stay text); `Ctrl+W` quits like `Ctrl+Q`;
-  `Esc` closes the top layer. Every earlier key works as before; new on top:
-  `Ctrl+8`, `Ctrl+7`, `Ctrl+.`, `Ctrl+Shift+0` and `Ctrl+Shift+-` now do what
-  their `Ctrl+Shift` or plain forms did.
+  `Esc` closes the top layer. Every earlier key works as before, also with
+  the modifiers it was forgiving about: `F10` and `Menu` with Ctrl or Alt
+  held, `F3` and `F11` with Alt held, `Ctrl+Shift++` (a Nordic layout's `+`
+  key with Shift) for a larger text, and any key with Super held. New on top:
+  `Ctrl+8`, `Ctrl+7` and `Ctrl+.` do what their `Ctrl+Shift` forms do
+  (`Ctrl+Shift+0` and `Ctrl+Shift+-` still do nothing, as before).
 - HiDPI follows the suite's rule (`NIRU_UI_SCALE`, `ui_scale` in
   `appearance.toml`, `Xft.dpi`), now limited to 0.75 to 2.5.
 - NIRUKIT is a dependency (theme, keys, scale); the release binary grows
