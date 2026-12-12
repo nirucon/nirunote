@@ -4632,12 +4632,17 @@ impl App {
             self.find.hits.push((r, id));
             x += w + self.s(4);
         }
-        let mut buttons: Vec<(u8, &str)> = vec![(4, "↑"), (5, "↓")];
+        let (up, down, close) = (
+            nirukit::icons::ARROW_UP.to_string(),
+            nirukit::icons::ARROW_DOWN.to_string(),
+            nirukit::icons::CLOSE.to_string(),
+        );
+        let mut buttons: Vec<(u8, &str)> = vec![(4, &up), (5, &down)];
         if show_buttons {
             buttons.push((6, "Replace"));
             buttons.push((7, "All"));
         }
-        buttons.push((8, "×"));
+        buttons.push((8, &close));
         for (id, t) in buttons {
             let w = match id {
                 6 => self.s(84),

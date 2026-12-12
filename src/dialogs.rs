@@ -460,7 +460,9 @@ impl Form {
                         UI,
                         px,
                         Rect::new(cr.x, cr.y, cr.w - 6, cr.h),
-                        "▴▾",
+                        &[nirukit::icons::CARET_UP, nirukit::icons::CARET_DOWN]
+                            .iter()
+                            .collect::<String>(),
                         p.muted,
                         2,
                     );

@@ -598,7 +598,8 @@ impl<'a, 'b> Builder<'a, 'b> {
                         Some((a, b)) => (a as f32, b, 2u8, String::new()),
                         None => {
                             let label = format!(
-                                "▣  {}",
+                                "{}  {}",
+                                nirukit::icons::FILE_IMAGE,
                                 if alt.is_empty() {
                                     Path::new(key.split(['?', '#']).next().unwrap_or(key))
                                         .file_name()
@@ -1269,6 +1270,7 @@ impl Preview {
         self.layout.flat[a..b]
             .iter()
             .filter(|c| **c != '\u{fffc}')
+            .map(|c| crate::fonts::plain(*c))
             .collect::<String>()
             .trim_end_matches('\n')
             .to_string()

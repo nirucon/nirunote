@@ -165,6 +165,31 @@ Qt are no longer needed.
 
 # Changelog
 
+## 1.3.0 (2026-12-12): Nirufont
+
+- **Nirufont is the default font**: the editor and code use Nirufont Mono,
+  the Preview's prose Nirufont Sans (NIRUX installs both). The earlier
+  fonts remain the fallback: without Nirufont, fontconfig's `monospace` and
+  `sans-serif` (then DejaVu) are used exactly as before.
+- Nirufont Sans has no italic, so italic prose in its family is slanted by
+  NIRUNOTE (a synthetic oblique); a family with a real italic, such as the
+  fallback fonts, still uses it.
+- The font paths remembered in `~/.cache/nirunote/fonts` are asked for again
+  when fontconfig's caches are newer, so a font installed after NIRUNOTE
+  first ran (Nirufont after an update) is picked up at the next start.
+- **Icons from Nirufont**: the alert titles (Note, Tip, Important, Warning,
+  Caution), task list boxes, the placeholder of an image that cannot be
+  shown, the number spin box arrows in Preferences and the find bar's
+  previous, next and close buttons use Nirufont icons (`status-info`,
+  `star`, `shield-warn`, `status-warning`, `status-error`, `checkbox-on`,
+  `checkbox-off`, `file-image`, `caret-up`, `caret-down`, `arrow-up`,
+  `arrow-down`, `close`). Where no font has the icon, the earlier symbol is
+  drawn (ℹ ✦ ❢ ⚠ ⊘ ☑ ☐ ▣ ▴ ▾ ↑ ↓ ×), and text copied from the Preview
+  always gets the earlier symbols.
+- The Markdown golden fixture (`tests/fixtures/showcase.html`) changed on
+  purpose: its alert and task glyphs are now the Nirufont codepoints.
+- Needs NIRUKIT 0.11.0.
+
 ## 0.6.0 — 2026-11-05
 
 - Fix: opening a file (command line, Open, Recent, Quick Open, scratchpad,

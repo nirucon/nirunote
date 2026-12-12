@@ -9,6 +9,7 @@
 //! mailto, #anchors and relative paths.
 use crate::codehl::{esc, highlight_code};
 use fancy_regex::{Captures, Regex};
+use nirukit::icons as nf;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -147,12 +148,14 @@ const DROPPED_TAGS: [&str; 18] = [
     "font",
 ];
 
-pub const ALERTS: [(&str, &str, &str); 5] = [
-    ("note", "ℹ", "Note"),
-    ("tip", "✦", "Tip"),
-    ("important", "❢", "Important"),
-    ("warning", "⚠", "Warning"),
-    ("caution", "⊘", "Caution"),
+/// GitHub's alerts: the class, the Nirufont icon (the Preview draws the
+/// old glyph of `fonts::ICON_FALLBACK` without Nirufont) and the title.
+pub const ALERTS: [(&str, char, &str); 5] = [
+    ("note", nf::STATUS_INFO, "Note"),
+    ("tip", nf::STAR, "Tip"),
+    ("important", nf::SHIELD_WARN, "Important"),
+    ("warning", nf::STATUS_WARNING, "Warning"),
+    ("caution", nf::STATUS_ERROR, "Caution"),
 ];
 
 fn is_match(re: &Regex, s: &str) -> bool {
@@ -981,7 +984,7 @@ impl Renderer {
     }
 
     fn quote(&mut self, mut inner: Vec<Line>) -> String {
-        let mut kind: Option<(&str, &str, &str)> = None;
+        let mut kind: Option<(&str, char, &str)> = None;
         if let Some(first) = inner.first() {
             if let Some(m) = caps(alert_re(), &first.1) {
                 let k = g(&m, 1).to_lowercase();
@@ -1177,9 +1180,9 @@ impl Renderer {
             if let Some(tm) = caps(task_re(), &body[0].1) {
                 let done = g(&tm, 1) != " ";
                 let (glyph, cls) = if done {
-                    ("☑", "done")
+                    (nf::CHECKBOX_ON, "done")
                 } else {
-                    ("☐", "todo")
+                    (nf::CHECKBOX_OFF, "todo")
                 };
                 self.prefix = format!("<span class=\"{cls}\">{glyph}</span>&nbsp; ");
                 let end = tm.get(0).unwrap().end();
@@ -1699,7 +1702,11 @@ mod tests {
         let out = html("- a\n  - b\n    - c\n- d\n\n3. x\n4. y\n\n- [x] done\n- [ ] todo\n");
         assert_eq!(out.matches("<ul").count(), 4, "{out}");
         assert!(out.contains("<ol start=\"3\">"), "{out}");
-        assert!(out.contains('☑') && out.contains('☐') && out.contains("list-style-type:none"));
+        assert!(
+            out.contains(nf::CHECKBOX_ON)
+                && out.contains(nf::CHECKBOX_OFF)
+                && out.contains("list-style-type:none")
+        );
         assert_eq!(html("* one\n\n* two\n\n  more\n").matches("<p").count(), 3);
         assert_eq!(
             html("> a\n> > b\n> > > c\n")

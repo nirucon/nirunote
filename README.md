@@ -92,8 +92,9 @@ The caret does not blink, so an idle window wakes up only for events.
 
 - Linux with an X11 session (NIRUWM or any other window manager), x86_64
   for the prebuilt binary. The binary is static: no runtime libraries.
-- `fc-match` (fontconfig) to find the `monospace` and `sans-serif` fonts;
-  DejaVu is used when it is missing.
+- `fc-match` (fontconfig) to find the fonts: Nirufont Mono and Nirufont
+  Sans (installed by NIRUX), else the `monospace` and `sans-serif` fonts;
+  DejaVu is used when fontconfig is missing.
 - Optional: `hunspell` and a dictionary for spell checking, `curl` or
   `wget` for remote images in the Preview and for the installer,
   `xdg-open` for web links and "Open containing folder".
@@ -205,8 +206,13 @@ opens a folder or chooses, `Backspace` in an empty field goes up a folder,
 All settings are in the app: **View** (theme, writing width, word wrap,
 current-line highlight, text size) and **View → Preferences…**. The default
 theme is Follow NIRUX when NIRUX is detected, dark otherwise. The default
-save folder is `~/Documents`. The editor uses the `monospace` font and the
-Preview `sans-serif`, as fontconfig resolves them; the size is in points
+save folder is `~/Documents`. The editor and code blocks use Nirufont Mono
+and the Preview's prose Nirufont Sans (its italic is slanted, as the family
+has none). Without Nirufont they use the `monospace` and `sans-serif` fonts
+as fontconfig resolves them, as before. The alert, task, image and find bar
+icons come from Nirufont and fall back to the earlier symbols (ℹ, ☑, ▣, ↑
+and so on) when it is not installed; text copied from the Preview always
+gets the symbols. The size is in points
 (17 by default) and follows the suite's HiDPI scale: `NIRU_UI_SCALE`, else
 `ui_scale` in `~/.config/niruwm/appearance.toml`, else `Xft.dpi`.
 
@@ -222,7 +228,7 @@ Preview `sans-serif`, as fontconfig resolves them; the size is in points
 | `~/.local/state/nirunote/snapshots/` | The last five versions before a save |
 | `~/.local/state/nirunote/launcher.log` | Why a window could not start |
 | `~/.local/share/nirunote/dictionaries/` | User-local Hunspell dictionary and `personal.txt` |
-| `~/.cache/nirunote/fonts` | Font paths found by fontconfig |
+| `~/.cache/nirunote/fonts` | Font paths found by fontconfig (asked again after fontconfig's caches change, so a font installed later is used) |
 
 Documents stay local and are never uploaded. Hunspell runs as a local
 subprocess. The only network access is the installer's downloads and remote
