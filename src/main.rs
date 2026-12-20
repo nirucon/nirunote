@@ -6,6 +6,7 @@ mod codehl;
 mod dialogs;
 mod doc;
 mod editor;
+mod export;
 mod files;
 mod fonts;
 mod handoff;
@@ -13,11 +14,14 @@ mod images;
 mod logo;
 mod markdown;
 mod nirulink_contract;
+mod pdf;
 mod preview;
 mod settings;
 mod spell;
+mod table;
 mod theme;
 mod ui;
+mod vault;
 mod x;
 
 const USAGE: &str = "usage: nirunote [OPTIONS] [FILE]
@@ -29,6 +33,20 @@ const USAGE: &str = "usage: nirunote [OPTIONS] [FILE]
   --new                start with an empty document
   --focus              start in focus mode (full screen)
   --scratchpad         open the scratchpad instance
+  --daily              open today's note in the notes folder (~/Notes)
+  --search TEXT        open the search of every note with TEXT
+
+Without a window:
+  --export FORMAT FILE [--output OUT]
+                       write FILE as pdf, html or docx (OUT defaults to
+                       FILE with the new extension)
+  --check-spelling FILE [--lang sv_SE]
+                       list the misspelled words of FILE (language: auto)
+  --install-spelling [sv|en] [--user]
+                       install the dictionary: the distribution's package
+                       (sudo), or with --user a checked download into
+                       ~/.local/share/nirunote/dictionaries
+  --spell-status       list the dictionaries NIRUNOTE finds
   --version            print the version
   --help               show this help";
 
@@ -43,6 +61,8 @@ pub struct Args {
     pub read_only: bool,
     pub preview: bool,
     pub help: bool,
+    pub daily: bool,
+    pub search: Option<String>,
 }
 
 /// Parse the command line; unknown options are ignored for compatibility.
@@ -65,7 +85,7 @@ pub fn parse_args(argv: &[String]) -> Result<Args, String> {
             Some((n, v)) => (n, Some(v.to_string())),
             None => (arg.as_str(), None),
         };
-        if name == "--open" || name == "--heading" {
+        if name == "--open" || name == "--heading" || name == "--search" {
             let v = match value {
                 Some(v) => v,
                 None => {
@@ -78,6 +98,8 @@ pub fn parse_args(argv: &[String]) -> Result<Args, String> {
             };
             if name == "--open" {
                 a.open = Some(v);
+            } else if name == "--search" {
+                a.search = Some(v);
             } else {
                 a.heading = Some(v);
             }
@@ -90,6 +112,7 @@ pub fn parse_args(argv: &[String]) -> Result<Args, String> {
             "--focus" => a.focus = true,
             "--read-only" => a.read_only = true,
             "--preview" => a.preview = true,
+            "--daily" => a.daily = true,
             _ => {}
         }
     }
@@ -141,7 +164,9 @@ fn core_self_test() -> i32 {
 }
 
 fn spell_self_test() -> i32 {
-    let base = files::dictionary_dir().join("sv_SE");
+    let base = spell::resolve("sv", &spell::available())
+        .map(|d| d.1)
+        .unwrap_or_else(|| files::dictionary_dir().join("sv_SE"));
     match spell::Dictionary::open(&base, None) {
         Some(d) => {
             let good = d.check("Hej");
@@ -157,12 +182,153 @@ fn spell_self_test() -> i32 {
             }
         }
         None => {
-            eprintln!(
-                "NIRUNOTE spell runtime self-test: FAILED (hunspell or dictionary unavailable)"
-            );
+            eprintln!("NIRUNOTE spell runtime self-test: FAILED (no Swedish dictionary)");
             1
         }
     }
+}
+
+/// The value after `name` in argv.
+fn value_of(argv: &[String], name: &str) -> Option<String> {
+    let i = argv.iter().position(|a| a == name)?;
+    argv.get(i + 1).cloned()
+}
+
+/// Arguments that are not options or option values.
+fn plain_args(argv: &[String], with_value: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut skip = false;
+    for a in argv {
+        if skip {
+            skip = false;
+            continue;
+        }
+        if with_value.contains(&a.as_str()) {
+            skip = true;
+            continue;
+        }
+        if !a.starts_with("--") {
+            out.push(a.clone());
+        }
+    }
+    out
+}
+
+fn cli_export(argv: &[String]) -> i32 {
+    let rest = plain_args(argv, &["--export", "--output", "-o"]);
+    let Some(fmt) = value_of(argv, "--export").and_then(|f| export::Format::parse(&f)) else {
+        eprintln!("nirunote: --export needs pdf, html or docx");
+        return 2;
+    };
+    let Some(file) = rest.first() else {
+        eprintln!("nirunote: --export needs a FILE");
+        return 2;
+    };
+    let src = std::path::PathBuf::from(file);
+    let text = match files::load(&src) {
+        Ok(l) => l.text,
+        Err(e) => {
+            eprintln!("nirunote: {e}");
+            return 1;
+        }
+    };
+    let out = value_of(argv, "--output")
+        .or_else(|| value_of(argv, "-o"))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| src.with_extension(fmt.ext()));
+    let title = export::title_of(&text, &vault::stem(&src));
+    match export::export(&text, src.parent(), &title, fmt, &out) {
+        Ok(()) => {
+            println!("{}", out.display());
+            0
+        }
+        Err(e) => {
+            eprintln!("nirunote: {e}");
+            1
+        }
+    }
+}
+
+fn cli_check_spelling(argv: &[String]) -> i32 {
+    let rest = plain_args(argv, &["--check-spelling", "--lang"]);
+    let Some(file) = value_of(argv, "--check-spelling").or_else(|| rest.first().cloned()) else {
+        eprintln!("nirunote: --check-spelling needs a FILE");
+        return 2;
+    };
+    let text = match files::load(std::path::Path::new(&file)) {
+        Ok(l) => l.text,
+        Err(e) => {
+            eprintln!("nirunote: {e}");
+            return 1;
+        }
+    };
+    let lang = value_of(argv, "--lang").unwrap_or_else(|| "auto".into());
+    let c = spell::choose(&lang, None, &text, &spell::available());
+    let Some((name, base)) = c.dict else {
+        eprintln!(
+            "nirunote: no {} dictionary: run nirunote --install-spelling {}",
+            spell::language_name(c.missing.as_deref().unwrap_or("sv")),
+            c.missing.as_deref().unwrap_or("sv")
+        );
+        return 3;
+    };
+    let personal = files::dictionary_dir().join("personal.txt");
+    let Some(d) = spell::Dictionary::open(&base, Some(&personal)) else {
+        eprintln!("nirunote: {} could not be read", base.display());
+        return 1;
+    };
+    let mut bad = 0;
+    let mut seen = std::collections::HashSet::new();
+    for (i, line) in text.lines().enumerate() {
+        for w in line.split(|c: char| !(c.is_alphabetic() || c == '\'' || c == '-')) {
+            let w = w.trim_matches(['\'', '-']);
+            if w.chars().count() < 2 || !w.chars().any(char::is_alphabetic) {
+                continue;
+            }
+            if !d.check(w) && seen.insert(w.to_string()) {
+                println!("{}: {w}", i + 1);
+                bad += 1;
+            }
+        }
+    }
+    eprintln!("{bad} unknown word(s), dictionary {name}");
+    i32::from(bad > 0)
+}
+
+fn cli_install_spelling(argv: &[String]) -> i32 {
+    let rest = plain_args(argv, &[]);
+    let code = rest.first().map_or("sv", String::as_str);
+    let how = if argv.iter().any(|a| a == "--user") {
+        spell::How::User
+    } else {
+        spell::How::System
+    };
+    match spell::install(code, how, true) {
+        Ok(m) => {
+            println!("{} spell checking: {m}", spell::language_name(code));
+            0
+        }
+        Err(e) => {
+            eprintln!("nirunote: {e}");
+            1
+        }
+    }
+}
+
+fn cli_spell_status() -> i32 {
+    let a = spell::available();
+    if a.is_empty() {
+        println!("No dictionaries found. Install one: nirunote --install-spelling sv");
+        return 1;
+    }
+    for (n, p) in a {
+        println!(
+            "{n}\t{}\t{}",
+            spell::language_name(spell::code_of(&n)),
+            p.display()
+        );
+    }
+    0
 }
 
 fn main() {
@@ -177,6 +343,18 @@ fn main() {
     }
     if argv.iter().any(|a| a == "--core-self-test") {
         std::process::exit(core_self_test());
+    }
+    if argv.iter().any(|a| a == "--export") {
+        std::process::exit(cli_export(&argv));
+    }
+    if argv.iter().any(|a| a == "--check-spelling") {
+        std::process::exit(cli_check_spelling(&argv));
+    }
+    if argv.iter().any(|a| a == "--install-spelling") {
+        std::process::exit(cli_install_spelling(&argv));
+    }
+    if argv.iter().any(|a| a == "--spell-status") {
+        std::process::exit(cli_spell_status());
     }
     if argv.iter().any(|a| a == "--version" || a == "-V") {
         println!("{} {}", app::APP, app::VERSION);
@@ -215,6 +393,8 @@ fn main() {
         file: a.open.clone().or_else(|| a.files.first().cloned()),
         heading: a.heading.clone(),
         cursor: None,
+        daily: a.daily,
+        search: a.search.clone(),
     };
     if let Some(r) = &handed {
         let s = handoff::start(r);

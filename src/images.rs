@@ -145,7 +145,7 @@ pub fn wake_up(fd: i32) {
     }
 }
 
-fn local_path(src: &str, base: Option<&Path>) -> Option<PathBuf> {
+pub fn local_path(src: &str, base: Option<&Path>) -> Option<PathBuf> {
     let s = src.strip_prefix("file://").unwrap_or(src);
     let s = s.split(['?', '#']).next().unwrap_or(s);
     let p = crate::x::decode_path(s);

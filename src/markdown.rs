@@ -491,6 +491,8 @@ pub enum LinkKind {
     Web,
     Anchor,
     Local,
+    /// `[[Note]]`: a note in the notes folder, by name.
+    Wiki,
 }
 
 pub fn link_kind(target: &str) -> Option<LinkKind> {
@@ -500,6 +502,9 @@ pub fn link_kind(target: &str) -> Option<LinkKind> {
     }
     if t.starts_with('#') {
         return Some(LinkKind::Anchor);
+    }
+    if t.starts_with("wiki:") {
+        return Some(LinkKind::Wiki);
     }
     if safe_link(t) {
         return Some(LinkKind::Web);
@@ -1263,6 +1268,11 @@ impl Renderer {
         });
         let text = self.html_tags(&text);
         let text = sub(footref_re(), &text, |c| self.footref(c));
+        let text = if text.contains("[[") {
+            self.wiki_links(&text)
+        } else {
+            text
+        };
         let text = self.links(&text);
         let fin = self.finish(&text, true);
         self.restore(&fin)
@@ -1390,6 +1400,59 @@ impl Renderer {
         self.ph(format!(
             "<a name=\"fnref-{slug}\"></a><sup><a href=\"#fn-{slug}\">{number}</a></sup>"
         ))
+    }
+
+    /// `[[Note]]`, `[[Note#Heading]]`, `[[Note|label]]` become links to
+    /// `wiki:Note#Heading`; `![[picture.png]]` shows the picture.
+    fn wiki_links(&mut self, text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(i) = rest.find("[[") {
+            let after = &rest[i + 2..];
+            let end = after.find("]]");
+            let inner = end.map(|j| &after[..j]).unwrap_or("");
+            if end.is_none() || inner.trim().is_empty() || inner.contains(['[', ']', '\n']) {
+                out.push_str(&rest[..i + 2]);
+                rest = after;
+                continue;
+            }
+            let j = end.unwrap_or(0);
+            let image = i > 0 && rest.as_bytes()[i - 1] == b'!';
+            out.push_str(&rest[..if image { i - 1 } else { i }]);
+            let (left, alias) = inner.split_once('|').unwrap_or((inner, ""));
+            let (target, heading) = left.split_once('#').unwrap_or((left, ""));
+            let (target, heading, alias) = (target.trim(), heading.trim(), alias.trim());
+            let lower = target.to_ascii_lowercase();
+            let is_img = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"]
+                .iter()
+                .any(|e| lower.ends_with(e));
+            if image && is_img {
+                let alt = if alias.is_empty() { target } else { alias };
+                let width = alias.bytes().all(|b| b.is_ascii_digit()).then_some(alias);
+                let h = self.img_html(target, alt, width);
+                out.push_str(&h);
+            } else {
+                let label = if !alias.is_empty() {
+                    alias.to_string()
+                } else if heading.is_empty() {
+                    target.to_string()
+                } else if target.is_empty() {
+                    heading.to_string()
+                } else {
+                    format!("{target} › {heading}")
+                };
+                let href = if heading.is_empty() {
+                    format!("wiki:{target}")
+                } else {
+                    format!("wiki:{target}#{heading}")
+                };
+                let h = self.ph(format!("<a href=\"{}\">{}</a>", attr(&href), esc(&label)));
+                out.push_str(&h);
+            }
+            rest = &after[j + 2..];
+        }
+        out.push_str(rest);
+        out
     }
 
     fn link_html(&mut self, target: &str, inner: &str, title: &str) -> String {
@@ -1664,6 +1727,22 @@ mod tests {
 
     fn html(t: &str) -> String {
         render_markdown(t).html
+    }
+
+    #[test]
+    fn wiki_links_and_embeds() {
+        let out = html("See [[Plan]], [[Plan#Goals|goals]] and ![[pic.png]]. `[[code]]`\n");
+        assert!(out.contains("<a href=\"wiki:Plan\">Plan</a>"), "{out}");
+        assert!(
+            out.contains("<a href=\"wiki:Plan#Goals\">goals</a>"),
+            "{out}"
+        );
+        assert!(
+            out.contains("<img src=\"pic.png\" alt=\"pic.png\">"),
+            "{out}"
+        );
+        assert!(out.contains("<code>[[code]]</code>"), "{out}");
+        assert_eq!(link_kind("wiki:Plan"), Some(LinkKind::Wiki));
     }
 
     #[test]

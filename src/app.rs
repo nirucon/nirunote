@@ -8,6 +8,7 @@ use crate::dialogs::{
 };
 use crate::doc::Pos;
 use crate::editor::{Editor, SpellLookup, LARGE_DOCUMENT_CHARS};
+use crate::export::Format;
 use crate::files;
 use crate::fonts::{Fonts, BOLD, MONO, SANS};
 use crate::images::{wake_up, Images};
@@ -15,8 +16,10 @@ use crate::markdown::{self, LinkKind};
 use crate::preview::{Ctx, Preview};
 use crate::settings::{self, Store, Value};
 use crate::spell::{self, Dictionary, State as SpellState};
+use crate::table;
 use crate::theme::{self, Palette, FOLLOW};
 use crate::ui::{label, FieldOut, Key, LineEdit, Menu, MenuItem, MenuOut, Mods, UI};
+use crate::vault;
 use crate::x::{Pointer, Res, X};
 use nirukit::keys::{Keymap, Standard};
 use nirukit::shell::KeyEv;
@@ -52,6 +55,10 @@ pub struct Options {
     pub heading: Option<String>,
     /// Line, column and scroll handed over from another machine.
     pub cursor: Option<(usize, usize, i32)>,
+    /// Open today's note in the notes folder.
+    pub daily: bool,
+    /// Open the search of the notes folder with this text.
+    pub search: Option<String>,
 }
 
 /// Everything in Preferences, with the keys and defaults of NIRUNOTE 0.7.
@@ -77,6 +84,8 @@ struct Prefs {
     remote_images: bool,
     last_document: String,
     recent: Vec<String>,
+    /// The notes folder (vault).
+    vault: String,
 }
 
 impl Prefs {
@@ -103,7 +112,16 @@ impl Prefs {
             highlight_line: s.bool_or("highlight_line", true),
             writing_width: s.str_or("writing_width", "Normal"),
             spell_enabled: s.bool_or("spell_enabled", true),
-            spell_language: s.str_or("spell_language", "sv_SE"),
+            // 1.4: `auto` chooses per note (Swedish when unclear); the old
+            // default sv_SE becomes auto once.
+            spell_language: {
+                let l = s.str_or("spell_language", "auto");
+                if l == "sv_SE" && !s.bool_or("spell_auto_v14", false) {
+                    "auto".into()
+                } else {
+                    l
+                }
+            },
             save_folder_mode: s.str_or("save_folder_mode", "last"),
             default_save_folder: s.str_or("default_save_folder", &docs),
             last_save_folder: s.str_or("last_save_folder", &docs),
@@ -113,6 +131,7 @@ impl Prefs {
             remote_images: s.bool_or("remote_images", true),
             last_document: s.str_or("last_document", ""),
             recent: s.list("recent"),
+            vault: s.str_or("vault", "~/Notes"),
         }
     }
 
@@ -128,6 +147,8 @@ impl Prefs {
         s.set_str("writing_width", &self.writing_width);
         s.set_bool("spell_enabled", self.spell_enabled);
         s.set_str("spell_language", &self.spell_language);
+        s.set_bool("spell_auto_v14", true);
+        s.set_str("vault", &self.vault);
         s.set_str("save_folder_mode", &self.save_folder_mode);
         s.set_str("default_save_folder", &self.default_save_folder);
         s.set_str("last_save_folder", &self.last_save_folder);
@@ -197,6 +218,29 @@ enum Cmd {
     Suggest(Pos, Pos, String),
     IgnoreWord(String),
     AddWord(String),
+    // Notes folder
+    DailyNote,
+    SearchNotes,
+    Backlinks,
+    Tags,
+    NewFromTemplate,
+    InsertTemplate,
+    WikiLink,
+    FollowLink,
+    OpenVault,
+    Export(Format),
+    // Tables
+    InsertTable,
+    TableFormat,
+    TableAddRow,
+    TableDelRow,
+    TableAddCol,
+    TableDelCol,
+    // Spelling
+    SpellMenu,
+    SpellToggle,
+    SpellLanguage(String),
+    InstallSpelling(String),
 }
 
 /// What a key in the key table does: the standard keys of the suite
@@ -248,6 +292,13 @@ enum KeyCmd {
     FontUp,
     FontDown,
     FontReset,
+    DailyNote,
+    SearchNotes,
+    Backlinks,
+    FollowLink,
+    NewFromTemplate,
+    Table,
+    TableAddRow,
 }
 
 impl KeyCmd {
@@ -287,6 +338,13 @@ impl KeyCmd {
             KeyCmd::FontUp => Cmd::FontUp,
             KeyCmd::FontDown => Cmd::FontDown,
             KeyCmd::FontReset => Cmd::FontReset,
+            KeyCmd::DailyNote => Cmd::DailyNote,
+            KeyCmd::SearchNotes => Cmd::SearchNotes,
+            KeyCmd::Backlinks => Cmd::Backlinks,
+            KeyCmd::FollowLink => Cmd::FollowLink,
+            KeyCmd::NewFromTemplate => Cmd::NewFromTemplate,
+            KeyCmd::Table => Cmd::InsertTable,
+            KeyCmd::TableAddRow => Cmd::TableAddRow,
         }
     }
 }
@@ -351,6 +409,26 @@ fn keymap() -> Keymap<Act> {
         .bind("Ctrl+Shift+8", r(K::Bullet), "Bullet list")
         .bind("Ctrl+Shift+7", r(K::Numbered), "Numbered list")
         .bind("Ctrl+Shift+.", r(K::Quote), "Quote")
+        .bind(
+            "Ctrl+Alt+T",
+            r(K::Table),
+            "Insert a table (in a table: align it)",
+        )
+        .bind("Ctrl+Alt+Enter", r(K::TableAddRow), "Table: add a row")
+        .section("Notes folder")
+        .bind("Ctrl+D", r(K::DailyNote), "Today's note")
+        .bind("Ctrl+Alt+F", r(K::SearchNotes), "Search all notes")
+        .bind("Ctrl+Shift+B", r(K::Backlinks), "Backlinks to this note")
+        .bind(
+            "Ctrl+Enter",
+            r(K::FollowLink),
+            "Follow the link at the cursor ([[note]], file or web)",
+        )
+        .bind(
+            "Ctrl+Alt+N",
+            r(K::NewFromTemplate),
+            "New note from a template",
+        )
         .section("Go to")
         .bind("Ctrl+G", r(K::GotoHeading), "Go to heading")
         .bind("Ctrl+Shift+O", r(K::Outline), "Outline")
@@ -385,6 +463,10 @@ enum After {
     Quit,
     Follow(PathBuf, String),
     Back(Option<String>, i32),
+    /// Open a note at a line, with the search text in the find bar.
+    LoadAt(PathBuf, usize, String),
+    /// Open (and create if needed) a note, the cursor at a char offset.
+    Note(PathBuf, String, Option<usize>),
 }
 
 enum FormKind {
@@ -395,6 +477,9 @@ enum FormKind {
     Prefs,
     Rename,
     Overwrite(PathBuf),
+    InstallSpell(String),
+    NewNote(Option<PathBuf>),
+    RenameLinks(String, String),
 }
 
 enum PickKind {
@@ -402,12 +487,18 @@ enum PickKind {
     Goto(Vec<usize>),
     Palette,
     QuickOpen(Arc<AtomicBool>),
+    Search(Arc<AtomicBool>, String),
+    Hits,
+    Tags,
+    Template(bool),
+    WikiNotes,
 }
 
 enum ChooseKind {
     Open,
     SaveAs,
     PrefsFolder,
+    Export(Format),
 }
 
 enum Overlay {
@@ -421,10 +512,15 @@ enum Overlay {
 
 enum Msg {
     Spell(u64, Option<Arc<Dictionary>>, String),
-    SpellChecked,
     Scan(Vec<PathBuf>, PathBuf),
     Recovery(u64, bool),
     Render(u64, markdown::Rendered, u64),
+    Search(u64, Vec<vault::Hit>),
+    Hits(String, Vec<vault::Hit>),
+    Tags(Vec<(String, usize)>),
+    Installed(String, Result<String, String>),
+    Exported(Result<PathBuf, String>),
+    Links(usize),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -505,8 +601,16 @@ pub struct App {
     spell_dict: Option<Arc<Dictionary>>,
     spell_hint: String,
     spell_gen: u64,
-    spell_inflight: bool,
     spell_deferred: bool,
+    /// Loaded dictionaries by name (switching notes is instant).
+    dicts: std::collections::HashMap<String, Arc<Dictionary>>,
+    /// The language code without a dictionary, for the install offer.
+    spell_missing: Option<String>,
+    spell_auto: bool,
+    search_gen: u64,
+    /// A paste that asked for the clipboard's types first (an image).
+    paste_targets: bool,
+    incoming_image: bool,
     // recovery
     text_gen: u64,
     rec_gen: u64,
@@ -559,6 +663,55 @@ pub struct App {
     handoff: crate::handoff::Shared,
     handoff_key: Option<(Option<PathBuf>, usize, usize, i32, bool, bool)>,
     _handoff_server: Option<crate::nirulink_contract::Server>,
+}
+
+/// The Command Palette's commands.
+const PALETTE: [&str; 34] = [
+    "New",
+    "Open",
+    "Quick Open",
+    "Save",
+    "Save As",
+    "Preview",
+    "Focus mode",
+    "Go to heading",
+    "Outline",
+    "Insert date / time",
+    "Keyboard shortcuts",
+    "Preferences",
+    "Today's note",
+    "Search notes",
+    "Backlinks",
+    "Tags",
+    "New note from template",
+    "Insert template",
+    "Link to a note",
+    "Follow link",
+    "Open notes folder",
+    "Export as PDF",
+    "Export as HTML",
+    "Export as Word (DOCX)",
+    "Insert table",
+    "Align table",
+    "Table: add row",
+    "Table: delete row",
+    "Table: add column",
+    "Table: delete column",
+    "Spelling language",
+    "Spell checking on/off",
+    "Install Swedish spell checking",
+    "Install English spell checking",
+];
+
+/// The choices of the spell language setting: automatic, every installed
+/// dictionary, and the current setting when its dictionary is missing.
+fn spell_languages(current: &str) -> Vec<String> {
+    let mut v = vec!["auto".to_string()];
+    v.extend(spell::available().into_iter().map(|(n, _)| n));
+    if !v.iter().any(|l| l == current) {
+        v.push(current.to_string());
+    }
+    v
 }
 
 fn wake_fd() -> i32 {
@@ -695,8 +848,13 @@ impl App {
             spell_dict: None,
             spell_hint: String::new(),
             spell_gen: 0,
-            spell_inflight: false,
             spell_deferred: true,
+            dicts: Default::default(),
+            spell_missing: None,
+            spell_auto: false,
+            search_gen: 0,
+            paste_targets: false,
+            incoming_image: false,
             text_gen: 0,
             rec_gen: 0,
             rec_pending: false,
@@ -800,6 +958,14 @@ impl App {
                 self.open_at_heading(h);
             }
         }
+        if !read_only && !o.scratchpad {
+            if o.daily {
+                self.daily_note();
+            }
+            if let Some(q) = &o.search {
+                self.search_notes(q);
+            }
+        }
         if let (Some((line, col, scroll)), Some(_)) = (o.cursor, &self.path) {
             let p = self.ed.doc.clamp(Pos::new(line, col));
             self.ed.set_cursor(p, false);
@@ -873,6 +1039,12 @@ impl App {
             "theme": self.prefs.theme,
             "font_size": self.prefs.font_size,
             "headings": self.pv.headings.len(),
+            "spell_lang": self.spell_dict.as_ref().map(|d| d.name.clone()),
+            "vault": self.vault_root().to_string_lossy(),
+            "picker_items": match self.overlays.last() {
+                Some(Overlay::Picker(p, _)) => p.shown.iter().map(|i| p.items[*i].0.clone()).collect::<Vec<_>>(),
+                _ => Vec::new(),
+            },
         });
         let tmp = f.with_extension("tmp");
         if std::fs::write(&tmp, v.to_string()).is_ok() {
@@ -1029,45 +1201,228 @@ impl App {
 
     // ------------------------------------------------------------ spelling
 
+    /// Where a language picked by hand for a note is remembered.
+    fn spell_key(p: &Path) -> String {
+        let r = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        format!("spell/{}", r.to_string_lossy())
+    }
+
+    fn spell_choice(&self) -> spell::Choice {
+        let per = self
+            .path
+            .as_ref()
+            .map(|p| self.store.str_or(&Self::spell_key(p), ""))
+            .filter(|s| !s.is_empty());
+        spell::choose(
+            &self.prefs.spell_language,
+            per.as_deref(),
+            &self.ed.doc.text(),
+            &spell::available(),
+        )
+    }
+
+    /// Choose the dictionary for this note and load it (a worker thread
+    /// reads it the first time, about 30 ms for Swedish).
     fn init_spell(&mut self) {
         self.spell_gen += 1;
         let gen = self.spell_gen;
-        self.spell_dict = None;
         self.spell_deferred = true;
         self.spell_hint.clear();
+        self.spell_missing = None;
         if !self.prefs.spell_enabled {
             self.spell_state = SpellState::Off;
+            self.spell_dict = None;
+            self.spell_deferred = false;
+            return;
+        }
+        if self.spell_state == SpellState::Installing {
+            return;
+        }
+        let c = self.spell_choice();
+        self.spell_auto = c.auto;
+        let Some((name, base)) = c.dict else {
+            let code = c.missing.unwrap_or_else(|| "sv".into());
+            self.spell_dict = None;
+            self.spell_state = SpellState::Unavailable;
+            self.spell_hint = format!(
+                "{} not installed, click to install",
+                spell::language_name(&code)
+            );
+            self.spell_missing = Some(code);
+            self.spell_deferred = false;
+            return;
+        };
+        let hint = if c.auto {
+            "auto".to_string()
+        } else {
+            String::new()
+        };
+        if let Some(d) = self.dicts.get(&name) {
+            self.spell_dict = Some(d.clone());
+            self.spell_state = SpellState::Ready;
+            self.spell_hint = hint;
             self.spell_deferred = false;
             return;
         }
         self.spell_state = SpellState::Starting;
-        let lang = self.prefs.spell_language.clone();
         let tx = self.tx.clone();
         let wake = self.wake;
+        let personal = files::dictionary_dir().join("personal.txt");
         std::thread::spawn(move || {
-            let (d, hint) = spell::probe(&lang);
+            let d = Dictionary::open(&base, Some(&personal)).map(Arc::new);
+            let hint = if d.is_some() {
+                hint
+            } else {
+                "the dictionary could not be read".into()
+            };
             let _ = tx.send(Msg::Spell(gen, d, hint));
             wake_up(wake);
         });
     }
 
+    /// After typing stops: underline again, and with `auto` follow the
+    /// language the note is written in.
     fn spell_pass(&mut self) {
-        if self.stats.1 <= LARGE_DOCUMENT_CHARS && self.prefs.spell_enabled {
-            if let Some(d) = self.spell_dict.clone() {
-                if !self.spell_inflight {
-                    self.spell_inflight = true;
-                    let words = self.ed.words();
-                    let tx = self.tx.clone();
-                    let wake = self.wake;
-                    std::thread::spawn(move || {
-                        d.check_many(&words);
-                        let _ = tx.send(Msg::SpellChecked);
-                        wake_up(wake);
-                    });
+        if self.prefs.spell_enabled
+            && self.spell_auto
+            && matches!(
+                self.spell_state,
+                SpellState::Ready | SpellState::Unavailable
+            )
+            && self.stats.1 <= LARGE_DOCUMENT_CHARS
+        {
+            let c = self.spell_choice();
+            let cur = self.spell_dict.as_ref().map(|d| d.name.clone());
+            let want = c.dict.as_ref().map(|d| d.0.clone());
+            if want != cur || (want.is_none() && c.missing != self.spell_missing) {
+                self.init_spell();
+                if self.spell_state == SpellState::Starting {
+                    return;
                 }
             }
         }
         self.spell_deferred = false;
+        self.dirty = true;
+    }
+
+    /// The spelling menu (status line click or the Edit menu).
+    fn spell_menu(&mut self, x: i32, y: i32) {
+        let mut cmds: Vec<Cmd> = Vec::new();
+        let mut a = |c: Cmd| -> usize {
+            cmds.push(c);
+            cmds.len() - 1
+        };
+        let avail = spell::available();
+        let per = self
+            .path
+            .as_ref()
+            .map(|p| self.store.str_or(&Self::spell_key(p), ""))
+            .filter(|s| !s.is_empty() && s != "auto");
+        let auto = per.is_none() && self.prefs.spell_language == "auto";
+        let cur = per
+            .clone()
+            .unwrap_or_else(|| self.prefs.spell_language.clone());
+        let mut items = vec![
+            MenuItem::act("Spell checking", "", a(Cmd::SpellToggle))
+                .checked(self.prefs.spell_enabled),
+            MenuItem::sep(),
+            MenuItem::act(
+                "Language: automatic (per note)",
+                "",
+                a(Cmd::SpellLanguage("auto".into())),
+            )
+            .checked(auto),
+        ];
+        for (n, _) in &avail {
+            let label = format!("{} ({n})", spell::language_name(spell::code_of(n)));
+            items.push(
+                MenuItem::act(&label, "", a(Cmd::SpellLanguage(n.clone())))
+                    .checked(!auto && cur == *n),
+            );
+        }
+        let mut install = Vec::new();
+        for code in ["sv", "en"] {
+            if spell::resolve(code, &avail).is_none() {
+                install.push(MenuItem::act(
+                    &format!("Install {} spell checking…", spell::language_name(code)),
+                    "",
+                    a(Cmd::InstallSpelling(code.into())),
+                ));
+            }
+        }
+        if !install.is_empty() {
+            items.push(MenuItem::sep());
+            items.extend(install);
+        }
+        items.push(MenuItem::sep());
+        items.push(MenuItem::act("Spelling preferences…", "", a(Cmd::Prefs)));
+        let mut m = Menu::new(items, (x, y));
+        m.levels[0].1 = Some(0);
+        self.overlays.push(Overlay::Menu(m, cmds));
+        self.dirty = true;
+    }
+
+    fn set_spell_language(&mut self, name: &str) {
+        match self.path.clone() {
+            Some(p) => {
+                let key = Self::spell_key(&p);
+                if name == "auto" {
+                    self.store.set_str(&key, "");
+                    if self.prefs.spell_language != "auto" {
+                        self.prefs.spell_language = "auto".into();
+                    }
+                } else {
+                    self.store.set_str(&key, name);
+                }
+                self.save_settings();
+            }
+            None => {
+                self.prefs.spell_language = name.to_string();
+                self.save_settings();
+            }
+        }
+        self.prefs.spell_enabled = true;
+        self.init_spell();
+    }
+
+    /// Offer to install the dictionary for a language code.
+    fn offer_install(&mut self, code: &str) {
+        let lang = spell::language_name(code);
+        let d = spell::distro();
+        let how = match spell::packages(d, code) {
+            Some(p) => format!(
+                "Install: the system package {} (asks for your password).",
+                p.join(" ")
+            ),
+            None => format!(
+                "Install: this system has no {lang} dictionary package, so the dictionary is downloaded for you (2.3 MB, checked)."
+            ),
+        };
+        let text = format!(
+            "NIRUNOTE checks the spelling itself and only needs the {lang} dictionary.\n\n{how}\nFor me only: download the dictionary into your home folder, no password.\n\nIn a terminal: nirux spell install {code}\n(or, without NIRUX: nirunote --install-spelling {code})"
+        );
+        let mut f = Form::new(
+            &format!("{lang} spell checking"),
+            vec![Row::Text(text)],
+            &["Cancel", "For me only", "Install"],
+            2,
+            0,
+        );
+        f.width = 560;
+        self.overlays
+            .push(Overlay::Form(f, FormKind::InstallSpell(code.to_string())));
+        self.dirty = true;
+    }
+
+    fn start_install(&mut self, code: &str, how: spell::How) {
+        self.spell_state = SpellState::Installing;
+        self.spell_hint = format!("installing {}…", spell::language_name(code));
+        let (tx, wake, c) = (self.tx.clone(), self.wake, code.to_string());
+        std::thread::spawn(move || {
+            let r = spell::install(&c, how, false);
+            let _ = tx.send(Msg::Installed(c, r));
+            wake_up(wake);
+        });
         self.dirty = true;
     }
 
@@ -1215,6 +1570,7 @@ impl App {
                 self.text_gen += 1;
                 self.rec_gen = self.text_gen;
                 self.update_stats();
+                self.init_spell();
                 self.spell_at = Some(Instant::now() + Duration::from_millis(350));
                 if self.previewing {
                     self.update_preview();
@@ -1441,10 +1797,62 @@ impl App {
                 if self.load(&p, false) {
                     if frag.is_empty() {
                         self.scroll_fix = Some(ScrollFix::Y(0));
+                    } else if self.previewing {
+                        let anchor = if self.pv.headings.iter().any(|h| h.3 == frag) {
+                            frag
+                        } else {
+                            markdown::slugify(&frag, None)
+                        };
+                        self.scroll_fix = Some(ScrollFix::Anchor(anchor));
                     } else {
-                        self.scroll_fix = Some(ScrollFix::Anchor(frag));
+                        self.open_at_heading(&frag);
                     }
                     self.update_preview();
+                }
+            }
+            After::LoadAt(p, line, word) => {
+                if self.load(&p, false) {
+                    let line = line.min(self.ed.doc.lines.len().saturating_sub(1));
+                    self.jump_to_line(line);
+                    let l = self.ed.doc.lines[line].clone();
+                    let lower = l.to_lowercase();
+                    if !word.is_empty() && lower.len() == l.len() {
+                        if let Some(at) = lower.find(&word.to_lowercase()) {
+                            let a = Pos::new(line, at);
+                            let b = Pos::new(line, at + word.len());
+                            if l.is_char_boundary(at) && l.is_char_boundary(at + word.len()) {
+                                self.ed.select(a, b);
+                                self.after_cursor();
+                            }
+                        }
+                    }
+                }
+            }
+            After::Note(p, text, cur) => {
+                let fresh = !p.exists();
+                if fresh {
+                    if let Some(d) = p.parent() {
+                        let _ = std::fs::create_dir_all(d);
+                    }
+                    if let Err(e) = files::atomic_write_bytes(&p, text.as_bytes()) {
+                        self.notice("New note", &format!("{}: {e}", p.display()));
+                        return;
+                    }
+                }
+                if self.load(&p, false) && fresh {
+                    if let Some(c) = cur {
+                        let at = self.ed.doc.pos_from_char(c);
+                        self.ed.set_cursor(at, false);
+                        self.after_cursor();
+                    }
+                    let name = p
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    self.flash_for(&format!("New note {name}"), 2500);
+                }
+                if self.previewing {
+                    self.set_previewing(false);
                 }
             }
             After::Back(path, y) => {
@@ -1502,6 +1910,25 @@ impl App {
                 self.add_recent(&q);
                 self.store.sync();
                 self.watch_current();
+                let (old, new) = (vault::stem(&p), vault::stem(&q));
+                let root = self.vault_root();
+                let in_vault = std::fs::canonicalize(&q)
+                    .unwrap_or(q.clone())
+                    .starts_with(std::fs::canonicalize(&root).unwrap_or(root));
+                if in_vault && old != new {
+                    let mut f = Form::new(
+                        "Update links",
+                        vec![Row::Text(format!(
+                            "Other notes may link to [[{old}]].\nChange those links to [[{new}]]?"
+                        ))],
+                        &["Keep them", "Update"],
+                        1,
+                        0,
+                    );
+                    f.width = 480;
+                    self.overlays
+                        .push(Overlay::Form(f, FormKind::RenameLinks(old, new)));
+                }
             }
             Err(e) => self.notice("Rename failed", &e.to_string()),
         }
@@ -1880,7 +2307,14 @@ impl App {
             return;
         }
         self.paste_to = Some(to);
-        self.x.request_text(self.x.atoms.clipboard);
+        if to == PasteTo::Editor {
+            // Ask what the clipboard holds first: a picture is saved
+            // beside the note.
+            self.paste_targets = true;
+            self.x.request(self.x.atoms.clipboard, self.x.atoms.targets);
+        } else {
+            self.x.request_text(self.x.atoms.clipboard);
+        }
     }
 
     fn paste_primary(&mut self) {
@@ -2359,6 +2793,10 @@ impl App {
     fn open_link(&mut self, target: &str) {
         match markdown::link_kind(target) {
             Some(LinkKind::Web) => spawn_detached("xdg-open", &[target.trim()]),
+            Some(LinkKind::Wiki) => {
+                let t = target.trim().trim_start_matches("wiki:").to_string();
+                self.open_wiki(&t);
+            }
             Some(LinkKind::Anchor) => {
                 let t = target.trim()[1..].to_string();
                 self.scroll_preview_to(&t, true);
@@ -2457,11 +2895,21 @@ impl App {
             .iter()
             .position(|w| *w == p.writing_width)
             .unwrap_or(1);
-        let langs = vec!["sv_SE".to_string(), "en_US".into(), "auto".into()];
+        let langs = spell_languages(&p.spell_language);
         let li = langs
             .iter()
             .position(|l| *l == p.spell_language)
             .unwrap_or(0);
+        let lang_labels: Vec<String> = langs
+            .iter()
+            .map(|l| {
+                if l == "auto" {
+                    "Automatic (per note)".to_string()
+                } else {
+                    format!("{} ({l})", spell::language_name(spell::code_of(l)))
+                }
+            })
+            .collect();
         let rows = vec![
             Row::Choice(
                 "Theme".into(),
@@ -2493,7 +2941,8 @@ impl App {
             Row::Check("Restore recovery".into(), p.restore),
             Row::Check("Typewriter mode".into(), p.typewriter),
             Row::Check("Spell checking".into(), p.spell_enabled),
-            Row::Choice("Spell language".into(), langs, li),
+            Row::Choice("Spell language".into(), lang_labels, li),
+            Row::Field("Notes folder".into(), LineEdit::new(&p.vault, "")),
         ];
         let mut f = Form::new("NIRUNOTE Preferences", rows, &["Cancel", "OK"], 1, 0);
         f.width = 560;
@@ -2525,7 +2974,10 @@ impl App {
         self.prefs.restore = f.check(12);
         self.prefs.typewriter = f.check(13);
         self.prefs.spell_enabled = f.check(14);
-        self.prefs.spell_language = ["sv_SE", "en_US", "auto"][f.choice(15).min(2)].into();
+        let langs = spell_languages(&self.prefs.spell_language);
+        self.prefs.spell_language = langs[f.choice(15).min(langs.len() - 1)].clone();
+        let v = f.field(16).trim().to_string();
+        self.prefs.vault = if v.is_empty() { "~/Notes".into() } else { v };
         self.init_spell();
         self.ed.wrap = self.prefs.word_wrap;
         self.save_settings();
@@ -2533,6 +2985,453 @@ impl App {
         self.configure_theme_watch();
         self.update_stats();
         self.update_preview();
+    }
+
+    // ------------------------------------------------------- notes folder
+
+    fn vault_root(&self) -> PathBuf {
+        let v = self.prefs.vault.trim();
+        if v.is_empty() {
+            vault::default_root()
+        } else {
+            PathBuf::from(expand(v))
+        }
+    }
+
+    /// The notes folder, made (with two templates) the first time.
+    fn vault_ready(&mut self) -> Option<PathBuf> {
+        let r = self.vault_root();
+        match vault::ensure(&r) {
+            Ok(()) => Some(r),
+            Err(e) => {
+                self.notice("Notes folder", &format!("{}: {e}", r.display()));
+                None
+            }
+        }
+    }
+
+    fn daily_note(&mut self) {
+        let Some(root) = self.vault_ready() else {
+            return;
+        };
+        let now = files::now_secs();
+        let p = vault::daily_path(&root, &files::format_time("%Y-%m-%d", now));
+        let (text, cur) = vault::daily_text(&root, now);
+        self.maybe_save_then(After::Note(p, text, cur));
+    }
+
+    fn search_notes(&mut self, q: &str) {
+        let root = self.vault_root();
+        let mut pk = Picker::new(
+            "Search notes",
+            &format!("Search {}", root.display()),
+            Vec::new(),
+            Filter::Off,
+        );
+        pk.status = Some(if root.is_dir() {
+            "Type words or \"a phrase\"; Enter opens the note at the line".into()
+        } else {
+            format!("{} does not exist yet (Ctrl+D makes it)", root.display())
+        });
+        pk.paste(q);
+        self.overlays.push(Overlay::Picker(
+            pk,
+            PickKind::Search(Arc::new(AtomicBool::new(false)), String::new()),
+        ));
+        self.run_search();
+        self.dirty = true;
+    }
+
+    /// The search picker's text changed: search again in a worker (the
+    /// previous search is cancelled).
+    fn run_search(&mut self) {
+        let root = self.vault_root();
+        let gen = self.search_gen + 1;
+        let Some(Overlay::Picker(p, PickKind::Search(cancel, last))) = self.overlays.last_mut()
+        else {
+            return;
+        };
+        let q = p.filter.text.clone();
+        if q == *last && !last.is_empty() {
+            return;
+        }
+        self.search_gen = gen;
+        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        let c = Arc::new(AtomicBool::new(false));
+        *cancel = c.clone();
+        *last = q.clone();
+        if q.trim().is_empty() || !root.is_dir() {
+            p.set_items(Vec::new());
+            return;
+        }
+        p.status = Some("Searching…".into());
+        let (tx, wake) = (self.tx.clone(), self.wake);
+        std::thread::spawn(move || {
+            let hits = vault::search(&root, &q, &c, 400);
+            if !c.load(std::sync::atomic::Ordering::Relaxed) {
+                let _ = tx.send(Msg::Search(gen, hits));
+                wake_up(wake);
+            }
+        });
+    }
+
+    fn hit_items(&self, hits: &[vault::Hit]) -> Vec<(String, String)> {
+        let root = self.vault_root();
+        hits.iter()
+            .map(|h| {
+                let name = if h.path.starts_with(&root) {
+                    vault::rel_name(&root, &h.path)
+                } else {
+                    h.path.to_string_lossy().into_owned()
+                };
+                let label = match h.line {
+                    Some(l) => format!("{name}:{}   {}", l + 1, h.text),
+                    None => format!("{name}   (name)"),
+                };
+                let data = format!(
+                    "{}\u{1f}{}",
+                    h.path.to_string_lossy(),
+                    h.line.map_or(-1, |l| l as i64)
+                );
+                (label, data)
+            })
+            .collect()
+    }
+
+    fn backlinks(&mut self) {
+        let Some(p) = self.path.clone() else {
+            self.flash_status("Save the note first");
+            return;
+        };
+        let root = self.vault_root();
+        let name = vault::stem(&p);
+        let mut pk = Picker::new(
+            &format!("Backlinks to {name}"),
+            "Filter",
+            Vec::new(),
+            Filter::Terms,
+        );
+        pk.status = Some("Looking…".into());
+        self.overlays.push(Overlay::Picker(pk, PickKind::Hits));
+        let (tx, wake) = (self.tx.clone(), self.wake);
+        let dir = if p.starts_with(&root) || root.is_dir() {
+            root
+        } else {
+            p.parent().map(Path::to_path_buf).unwrap_or(root)
+        };
+        std::thread::spawn(move || {
+            let hits = vault::backlinks(&dir, &p, &AtomicBool::new(false));
+            let _ = tx.send(Msg::Hits(name, hits));
+            wake_up(wake);
+        });
+        self.dirty = true;
+    }
+
+    fn tags(&mut self) {
+        let root = self.vault_root();
+        let mut pk = Picker::new("Tags", "Filter tags", Vec::new(), Filter::Terms);
+        pk.status = Some("Collecting…".into());
+        self.overlays.push(Overlay::Picker(pk, PickKind::Tags));
+        let (tx, wake) = (self.tx.clone(), self.wake);
+        std::thread::spawn(move || {
+            let t = vault::all_tags(&root, &AtomicBool::new(false));
+            let _ = tx.send(Msg::Tags(t));
+            wake_up(wake);
+        });
+        self.dirty = true;
+    }
+
+    fn template_picker(&mut self, insert: bool) {
+        let Some(root) = self.vault_ready() else {
+            return;
+        };
+        let mut items: Vec<(String, String)> = Vec::new();
+        if !insert {
+            items.push(("Blank note".into(), String::new()));
+        }
+        for (n, p) in vault::templates(&root) {
+            items.push((n, p.to_string_lossy().into_owned()));
+        }
+        let mut pk = Picker::new(
+            if insert {
+                "Insert template"
+            } else {
+                "New note from template"
+            },
+            "Filter",
+            items,
+            Filter::Terms,
+        );
+        pk.status = Some(format!(
+            "Templates are the notes in {}",
+            root.join("Templates").display()
+        ));
+        self.overlays
+            .push(Overlay::Picker(pk, PickKind::Template(insert)));
+        self.dirty = true;
+    }
+
+    fn new_note_form(&mut self, template: Option<PathBuf>) {
+        let mut f = Form::new(
+            "New note",
+            vec![Row::Field("Name:".into(), LineEdit::new("", ""))],
+            &["Cancel", "Create"],
+            1,
+            0,
+        );
+        f.focus_row(0);
+        self.overlays
+            .push(Overlay::Form(f, FormKind::NewNote(template)));
+        self.dirty = true;
+    }
+
+    fn create_note(&mut self, name: &str, template: Option<PathBuf>) {
+        let name = vault::clean_name(name);
+        if name.is_empty() {
+            return;
+        }
+        let Some(root) = self.vault_ready() else {
+            return;
+        };
+        let p = vault::new_note_path(&root, &name);
+        let t = template
+            .and_then(|t| std::fs::read_to_string(t).ok())
+            .unwrap_or_else(|| "# {{title}}\n\n{{cursor}}".into());
+        let (text, cur) = vault::fill(&t, &name, files::now_secs());
+        self.maybe_save_then(After::Note(p, text, cur));
+    }
+
+    fn insert_template(&mut self, path: &Path) {
+        let Ok(t) = std::fs::read_to_string(path) else {
+            return;
+        };
+        let title = self
+            .path
+            .as_ref()
+            .map(|p| vault::stem(p))
+            .unwrap_or_else(|| "Untitled".into());
+        let (text, cur) = vault::fill(&t, &title, files::now_secs());
+        let start = self.ed.doc.char_offset(self.ed.selection().0);
+        self.insert_text(&text);
+        if let Some(c) = cur {
+            let p = self.ed.doc.pos_from_char(start + c);
+            self.ed.set_cursor(p, false);
+            self.after_cursor();
+        }
+    }
+
+    fn wiki_picker(&mut self) {
+        let root = self.vault_root();
+        let mut names: Vec<String> = if root.is_dir() {
+            vault::notes(&root, &AtomicBool::new(false))
+                .iter()
+                .map(|p| vault::rel_name(&root, p))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        names.sort_by_key(|n| n.to_lowercase());
+        let items = names.into_iter().map(|n| (n.clone(), n)).collect();
+        let mut pk = Picker::new(
+            "Link to a note",
+            "Type a name (a new name makes a new note when followed)",
+            items,
+            Filter::Ranked,
+        );
+        pk.allow_new = true;
+        self.overlays.push(Overlay::Picker(pk, PickKind::WikiNotes));
+        self.dirty = true;
+    }
+
+    /// Open the note a wiki link names, or make it: in the notes folder,
+    /// or beside the current note when that is outside the folder.
+    fn open_wiki(&mut self, target: &str) {
+        let (name, frag) = target.split_once('#').unwrap_or((target, ""));
+        let root = self.vault_root();
+        let near = self
+            .path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(Path::to_path_buf);
+        let mut all = if root.is_dir() {
+            vault::notes(&root, &AtomicBool::new(false))
+        } else {
+            Vec::new()
+        };
+        if let Some(d) = &near {
+            if !d.starts_with(&root) {
+                if let Ok(rd) = std::fs::read_dir(d) {
+                    all.extend(rd.flatten().map(|e| e.path()).filter(|p| p.is_file()));
+                }
+            }
+        }
+        if name.trim().is_empty() {
+            if !frag.is_empty() {
+                let f = frag.to_string();
+                self.open_at_heading(&f);
+            }
+            return;
+        }
+        match vault::resolve(&root, name, near.as_deref(), &all) {
+            Some(p) => self.maybe_save_then(After::Follow(p, frag.to_string())),
+            None => {
+                let dir = match &near {
+                    Some(d) if !d.starts_with(&root) && !self.opts.scratchpad => d.clone(),
+                    _ => match self.vault_ready() {
+                        Some(r) => r,
+                        None => return,
+                    },
+                };
+                let p = vault::new_note_path(&dir, name);
+                let text = format!("# {}\n\n", vault::clean_name(name));
+                let cur = text.chars().count();
+                self.maybe_save_then(After::Note(p, text, Some(cur)));
+            }
+        }
+    }
+
+    /// Ctrl+Enter / Ctrl+click: the [[link]], [text](target) or web
+    /// address at the cursor.
+    fn follow_link_at_cursor(&mut self) {
+        let c = self.ed.cursor;
+        let line = self.ed.doc.lines[c.line].clone();
+        match link_at(&line, c.col) {
+            Some(t) => self.open_link(&t),
+            None => self.flash_status("No link at the cursor"),
+        }
+    }
+
+    fn export(&mut self, fmt: Format) {
+        let dir = self
+            .path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| self.notes_root());
+        let stem = match &self.path {
+            Some(p) => vault::stem(p),
+            None => {
+                let s = self.suggested_filename();
+                s.rsplit_once('.').map_or(s.clone(), |(a, _)| a.to_string())
+            }
+        };
+        self.overlays.push(Overlay::Chooser(
+            Chooser::new(
+                ChooseMode::Save,
+                &format!("Export as {}", fmt.label()),
+                &dir,
+                &format!("{stem}.{}", fmt.ext()),
+            ),
+            ChooseKind::Export(fmt),
+        ));
+        self.dirty = true;
+    }
+
+    fn run_export(&mut self, fmt: Format, mut target: PathBuf) {
+        if target.extension().is_none() {
+            target.set_extension(fmt.ext());
+        }
+        let text = self.ed.doc.text();
+        let base = self
+            .path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(Path::to_path_buf);
+        let fallback = self
+            .path
+            .as_ref()
+            .map(|p| vault::stem(p))
+            .unwrap_or_else(|| "Note".into());
+        let title = crate::export::title_of(&text, &fallback);
+        let (tx, wake) = (self.tx.clone(), self.wake);
+        self.flash_for(&format!("Exporting {}…", fmt.label()), 10_000);
+        std::thread::spawn(move || {
+            let r = crate::export::export(&text, base.as_deref(), &title, fmt, &target)
+                .map(|()| target);
+            let _ = tx.send(Msg::Exported(r));
+            wake_up(wake);
+        });
+    }
+
+    /// Apply a table edit at the cursor; false when not in a table.
+    fn table_edit(&mut self, f: fn(&[String], usize, usize) -> Option<table::Edit>) -> bool {
+        if !self.editable() {
+            return false;
+        }
+        let c = self.ed.cursor;
+        let Some(e) = f(&self.ed.doc.lines, c.line, c.col) else {
+            return false;
+        };
+        let same = self.ed.doc.lines[e.first..=e.last] == e.lines[..];
+        self.edit(|ed| {
+            if !same {
+                let end = Pos::new(e.last, ed.doc.lines[e.last].len());
+                ed.doc.break_merge();
+                ed.replace_range(
+                    Pos::new(e.first, 0),
+                    end,
+                    &e.lines.join("\n"),
+                    crate::doc::Kind::Other,
+                );
+            }
+            let p = ed.doc.clamp(Pos::new(e.cursor.0, e.cursor.1));
+            ed.set_cursor(p, false);
+        });
+        true
+    }
+
+    fn insert_table(&mut self) {
+        if self.table_edit(table::format) {
+            self.flash_status("Table aligned");
+            return;
+        }
+        if !self.editable() {
+            return;
+        }
+        let line = self.ed.cursor.line;
+        let empty = self.ed.doc.lines[line].trim().is_empty();
+        let after_text = empty && line > 0 && !self.ed.doc.lines[line - 1].trim().is_empty();
+        let t = table::new_table(3, 2);
+        self.edit(|e| {
+            let at = if empty {
+                Pos::new(line, 0)
+            } else {
+                Pos::new(line, e.doc.lines[line].len())
+            };
+            e.set_cursor(at, false);
+            let pre = if !empty {
+                "\n\n"
+            } else if after_text {
+                "\n"
+            } else {
+                ""
+            };
+            e.insert(&format!("{pre}{t}\n"));
+            let first = line + pre.len();
+            e.select(Pos::new(first, 2), Pos::new(first, 10));
+        });
+    }
+
+    /// A picture pasted from the clipboard: saved beside the note in
+    /// `NOTE.assets/` and linked at the cursor.
+    fn paste_image(&mut self, data: &[u8]) {
+        if !self.editable() {
+            return;
+        }
+        let Some(p) = self.path.clone() else {
+            self.notice(
+                "Paste a picture",
+                "Save the note first: pasted pictures are stored in a folder beside it.",
+            );
+            return;
+        };
+        match save_asset(&p, data, "png", None) {
+            Ok(rel) => {
+                self.insert_text(&format!("![]({rel})"));
+                self.flash_status("Picture pasted");
+            }
+            Err(e) => self.notice("Paste a picture", &e),
+        }
     }
 
     // ------------------------------------------------------------ menus
@@ -2576,6 +3475,14 @@ impl App {
             MenuItem::sep(),
             MenuItem::act("Save", "Ctrl+S", a(Cmd::Save)).enabled(!ro),
             MenuItem::act("Save As…", "Ctrl+Shift+S", a(Cmd::SaveAs)).enabled(!ro),
+            MenuItem::sub(
+                "Export",
+                vec![
+                    MenuItem::act("PDF…", "", a(Cmd::Export(Format::Pdf))),
+                    MenuItem::act("HTML…", "", a(Cmd::Export(Format::Html))),
+                    MenuItem::act("Word (DOCX)…", "", a(Cmd::Export(Format::Docx))),
+                ],
+            ),
             MenuItem::act("Rename…", "", a(Cmd::Rename)).enabled(!ro && has_file),
             MenuItem::act("Open containing folder", "", a(Cmd::OpenFolder)).enabled(has_file),
             MenuItem::act("Copy file path", "", a(Cmd::CopyPath)).enabled(has_file),
@@ -2604,6 +3511,18 @@ impl App {
             MenuItem::act("Bullet list", "Ctrl+Shift+8", a(Cmd::Bullet)).enabled(!ro),
             MenuItem::act("Numbered list", "Ctrl+Shift+7", a(Cmd::Numbered)).enabled(!ro),
             MenuItem::act("Quote", "Ctrl+Shift+.", a(Cmd::Quote)).enabled(!ro),
+            MenuItem::sub(
+                "Table",
+                vec![
+                    MenuItem::act("Insert table / align", "Ctrl+Alt+T", a(Cmd::InsertTable))
+                        .enabled(!ro),
+                    MenuItem::act("Add row", "Ctrl+Alt+Enter", a(Cmd::TableAddRow)).enabled(!ro),
+                    MenuItem::act("Delete row", "", a(Cmd::TableDelRow)).enabled(!ro),
+                    MenuItem::act("Add column", "", a(Cmd::TableAddCol)).enabled(!ro),
+                    MenuItem::act("Delete column", "", a(Cmd::TableDelCol)).enabled(!ro),
+                ],
+            ),
+            MenuItem::act("Spelling…", "", a(Cmd::SpellMenu)).enabled(!ro),
             MenuItem::sep(),
             MenuItem::act("Go to heading…", "Ctrl+G", a(Cmd::GotoHeading)),
             MenuItem::act("Outline…", "Ctrl+Shift+O", a(Cmd::Outline)),
@@ -2641,6 +3560,24 @@ impl App {
             MenuItem::act("Reset text size", "Ctrl+0", a(Cmd::FontReset)),
             MenuItem::act("Preferences…", "", a(Cmd::Prefs)),
         ];
+        let notes = vec![
+            MenuItem::act("Today's note", "Ctrl+D", a(Cmd::DailyNote)).enabled(!ro),
+            MenuItem::act("Search notes…", "Ctrl+Alt+F", a(Cmd::SearchNotes)),
+            MenuItem::act("Backlinks…", "Ctrl+Shift+B", a(Cmd::Backlinks)).enabled(has_file),
+            MenuItem::act("Tags…", "", a(Cmd::Tags)),
+            MenuItem::sep(),
+            MenuItem::act(
+                "New note from template…",
+                "Ctrl+Alt+N",
+                a(Cmd::NewFromTemplate),
+            )
+            .enabled(!ro),
+            MenuItem::act("Insert template…", "", a(Cmd::InsertTemplate)).enabled(!ro),
+            MenuItem::act("Link to a note…", "[[", a(Cmd::WikiLink)).enabled(!ro),
+            MenuItem::act("Follow link", "Ctrl+Enter", a(Cmd::FollowLink)),
+            MenuItem::sep(),
+            MenuItem::act("Open notes folder", "", a(Cmd::OpenVault)),
+        ];
         let help = vec![
             MenuItem::act("Keyboard shortcuts", "F1", a(Cmd::Keys)),
             MenuItem::act("About NIRUNOTE", "", a(Cmd::About)),
@@ -2648,6 +3585,7 @@ impl App {
         vec![
             MenuItem::sub("File", file),
             MenuItem::sub("Edit", edit),
+            MenuItem::sub("Notes", notes),
             MenuItem::sub("View", view),
             MenuItem::sub("Help", help),
         ]
@@ -2681,7 +3619,7 @@ impl App {
                 );
                 if let Some((wa, wb, word)) = self.ed.word_at(p) {
                     if word.chars().all(char::is_alphabetic) && !d.check(&word) {
-                        for s in d.suggest(&word).into_iter().take(5) {
+                        for s in spell::suggest(&d, &word, 5) {
                             items.push(MenuItem::act(&s, "", a(Cmd::Suggest(wa, wb, s.clone()))));
                         }
                         items.push(MenuItem::act(
@@ -2725,20 +3663,7 @@ impl App {
     }
 
     fn palette(&mut self) {
-        let names = [
-            "New",
-            "Open",
-            "Quick Open",
-            "Save",
-            "Save As",
-            "Preview",
-            "Focus mode",
-            "Go to heading",
-            "Outline",
-            "Insert date / time",
-            "Keyboard shortcuts",
-            "Preferences",
-        ];
+        let names = PALETTE;
         let items = names
             .iter()
             .map(|n| (n.to_string(), n.to_string()))
@@ -2882,7 +3807,86 @@ impl App {
                 if let Some(d) = &self.spell_dict {
                     d.add_word(&w);
                 }
+                for d in self.dicts.values() {
+                    d.ignore(&w);
+                }
             }
+            Cmd::DailyNote => {
+                if !self.opts.read_only {
+                    self.daily_note();
+                }
+            }
+            Cmd::SearchNotes => self.search_notes(""),
+            Cmd::Backlinks => self.backlinks(),
+            Cmd::Tags => self.tags(),
+            Cmd::NewFromTemplate => {
+                if !self.opts.read_only {
+                    self.template_picker(false);
+                }
+            }
+            Cmd::InsertTemplate => {
+                if self.editable() {
+                    self.template_picker(true);
+                }
+            }
+            Cmd::WikiLink => {
+                if self.editable() {
+                    let sel = self.ed.has_selection();
+                    if !sel {
+                        self.insert_text("[[");
+                    }
+                    self.wiki_picker();
+                }
+            }
+            Cmd::FollowLink => {
+                if self.previewing {
+                    if let Some(t) = self
+                        .focus_link
+                        .and_then(|i| self.pv.layout.links.get(i).cloned())
+                    {
+                        self.open_link(&t);
+                    }
+                } else {
+                    self.follow_link_at_cursor();
+                }
+            }
+            Cmd::OpenVault => {
+                if let Some(r) = self.vault_ready() {
+                    spawn_detached("xdg-open", &[&r.to_string_lossy()]);
+                }
+            }
+            Cmd::Export(f) => self.export(f),
+            Cmd::InsertTable => self.insert_table(),
+            Cmd::TableFormat => {
+                if !self.table_edit(table::format) {
+                    self.flash_status("The cursor is not in a table");
+                }
+            }
+            Cmd::TableAddRow => {
+                if !self.table_edit(table::add_row) {
+                    self.flash_status("The cursor is not in a table");
+                }
+            }
+            Cmd::TableDelRow => {
+                self.table_edit(table::delete_row);
+            }
+            Cmd::TableAddCol => {
+                self.table_edit(table::add_column);
+            }
+            Cmd::TableDelCol => {
+                self.table_edit(table::delete_column);
+            }
+            Cmd::SpellMenu => {
+                let (x, y) = (self.s(14), self.cv.h - self.status_h());
+                self.spell_menu(x, y);
+            }
+            Cmd::SpellToggle => {
+                self.prefs.spell_enabled = !self.prefs.spell_enabled;
+                self.save_settings();
+                self.init_spell();
+            }
+            Cmd::SpellLanguage(l) => self.set_spell_language(&l),
+            Cmd::InstallSpelling(code) => self.offer_install(&code),
         }
         self.dirty = true;
     }
@@ -2944,7 +3948,11 @@ impl App {
             }
             Overlay::Picker(mut p, kind) => {
                 let out = p.key(&k, m);
+                let search = matches!(kind, PickKind::Search(..));
                 self.picker_out(p, kind, out);
+                if search {
+                    self.run_search();
+                }
             }
             Overlay::Chooser(mut c, kind) => {
                 let out = c.key(&k, m);
@@ -3051,6 +4059,28 @@ impl App {
                         self.after_save = None;
                     }
                 }
+                FormKind::InstallSpell(code) => match b {
+                    2 => self.start_install(&code, spell::How::System),
+                    1 => self.start_install(&code, spell::How::User),
+                    _ => {}
+                },
+                FormKind::NewNote(t) => {
+                    if b == 1 {
+                        let n = f.field(0);
+                        self.create_note(n.trim(), t);
+                    }
+                }
+                FormKind::RenameLinks(old, new) => {
+                    if b == 1 {
+                        let root = self.vault_root();
+                        let (tx, wake) = (self.tx.clone(), self.wake);
+                        std::thread::spawn(move || {
+                            let n = vault::rename_links(&root, &old, &new, &AtomicBool::new(false));
+                            let _ = tx.send(Msg::Links(n.len()));
+                            wake_up(wake);
+                        });
+                    }
+                }
             },
         }
     }
@@ -3066,11 +4096,12 @@ impl App {
                 self.overlays.push(Overlay::Picker(p, kind));
                 self.paste(PasteTo::Overlay);
             }
-            PickOut::Cancel => {
-                if let PickKind::QuickOpen(c) = kind {
+            PickOut::Cancel => match kind {
+                PickKind::QuickOpen(c) | PickKind::Search(c, _) => {
                     c.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
-            }
+                _ => {}
+            },
             PickOut::Pick(data) => match kind {
                 PickKind::Outline(lines) | PickKind::Goto(lines) => {
                     if let Some(l) = data.parse::<usize>().ok().and_then(|i| lines.get(i)) {
@@ -3090,9 +4121,69 @@ impl App {
                         "Outline" => Cmd::Outline,
                         "Insert date / time" => Cmd::InsertDate,
                         "Keyboard shortcuts" => Cmd::Keys,
+                        "Today's note" => Cmd::DailyNote,
+                        "Search notes" => Cmd::SearchNotes,
+                        "Backlinks" => Cmd::Backlinks,
+                        "Tags" => Cmd::Tags,
+                        "New note from template" => Cmd::NewFromTemplate,
+                        "Insert template" => Cmd::InsertTemplate,
+                        "Link to a note" => Cmd::WikiLink,
+                        "Follow link" => Cmd::FollowLink,
+                        "Open notes folder" => Cmd::OpenVault,
+                        "Export as PDF" => Cmd::Export(Format::Pdf),
+                        "Export as HTML" => Cmd::Export(Format::Html),
+                        "Export as Word (DOCX)" => Cmd::Export(Format::Docx),
+                        "Insert table" => Cmd::InsertTable,
+                        "Align table" => Cmd::TableFormat,
+                        "Table: add row" => Cmd::TableAddRow,
+                        "Table: delete row" => Cmd::TableDelRow,
+                        "Table: add column" => Cmd::TableAddCol,
+                        "Table: delete column" => Cmd::TableDelCol,
+                        "Spelling language" => Cmd::SpellMenu,
+                        "Spell checking on/off" => Cmd::SpellToggle,
+                        "Install Swedish spell checking" => Cmd::InstallSpelling("sv".into()),
+                        "Install English spell checking" => Cmd::InstallSpelling("en".into()),
                         _ => Cmd::Prefs,
                     };
                     self.run(c);
+                }
+                PickKind::Search(c, q) => {
+                    c.store(true, std::sync::atomic::Ordering::Relaxed);
+                    if let Some((p, l)) = data.split_once('\u{1f}') {
+                        let line = l.parse::<i64>().unwrap_or(-1);
+                        let first = vault::terms(&q).into_iter().next().unwrap_or_default();
+                        self.maybe_save_then(After::LoadAt(
+                            PathBuf::from(p),
+                            line.max(0) as usize,
+                            if line < 0 { String::new() } else { first },
+                        ));
+                    }
+                }
+                PickKind::Hits => {
+                    if let Some((p, l)) = data.split_once('\u{1f}') {
+                        let line = l.parse::<i64>().unwrap_or(0).max(0) as usize;
+                        let stem = self
+                            .path
+                            .as_ref()
+                            .map(|p| vault::stem(p))
+                            .unwrap_or_default();
+                        self.maybe_save_then(After::LoadAt(PathBuf::from(p), line, stem));
+                    }
+                }
+                PickKind::Tags => self.search_notes(&data),
+                PickKind::Template(insert) => {
+                    if insert {
+                        self.insert_template(Path::new(&data));
+                    } else {
+                        let t = (!data.is_empty()).then(|| PathBuf::from(&data));
+                        self.new_note_form(t);
+                    }
+                }
+                PickKind::WikiNotes => {
+                    let name = data.trim().to_string();
+                    if !name.is_empty() && self.editable() {
+                        self.insert_text(&format!("{name}]]"));
+                    }
                 }
                 PickKind::QuickOpen(c) => {
                     c.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -3165,6 +4256,7 @@ impl App {
                         f.set_field(3, &p.to_string_lossy());
                     }
                 }
+                ChooseKind::Export(fmt) => self.run_export(fmt, p),
             },
         }
     }
@@ -3450,9 +4542,38 @@ impl App {
 
     fn editor_key(&mut self, k: Key, m: Mods) {
         let ro = self.opts.read_only;
+        // Tab and Shift+Tab move between table cells.
+        if matches!(k, Key::Tab | Key::BackTab)
+            && !ro
+            && !m.ctrl
+            && self.ed.anchor.line == self.ed.cursor.line
+            && table::is_row(&self.ed.doc.lines[self.ed.cursor.line])
+            && self.ed.kind(self.ed.cursor.line) == crate::editor::LineKind::Text
+        {
+            let back = k == Key::BackTab;
+            let f: fn(&[String], usize, usize) -> Option<table::Edit> = if back {
+                |l, a, b| table::next_cell(l, a, b, true)
+            } else {
+                |l, a, b| table::next_cell(l, a, b, false)
+            };
+            if self.table_edit(f) {
+                // Select the cell's text so typing replaces it.
+                let c = self.ed.cursor;
+                let l = &self.ed.doc.lines[c.line];
+                let rest = &l[c.col..];
+                let end = rest.find('|').unwrap_or(rest.len());
+                let n = rest[..end].trim_end().len();
+                if n > 0 {
+                    self.ed.select(c, Pos::new(c.line, c.col + n));
+                    self.after_cursor();
+                }
+                return;
+            }
+        }
         let f = &mut self.fonts;
         let g = self.ed.doc.generation;
         let shift = m.shift;
+        let mut wiki = false;
         match k {
             Key::Char(c) if m.ctrl => match c.to_ascii_lowercase() {
                 'c' => {
@@ -3472,6 +4593,14 @@ impl App {
             Key::Char(c) if !m.alt || c as u32 > 0x7f => {
                 if !ro {
                     self.ed.insert(&c.to_string());
+                    if c == '[' && !self.ed.has_selection() {
+                        let p = self.ed.cursor;
+                        let before = &self.ed.doc.lines[p.line][..p.col];
+                        wiki = before.ends_with("[[")
+                            && !before.ends_with("[[[")
+                            && self.ed.kind(p.line) == crate::editor::LineKind::Text
+                            && matches!(self.current_ext().as_str(), "md" | "markdown" | "");
+                    }
                 }
             }
             Key::Enter => {
@@ -3531,6 +4660,9 @@ impl App {
             self.changed();
         } else {
             self.after_cursor();
+        }
+        if wiki {
+            self.wiki_picker();
         }
     }
 
@@ -3666,7 +4798,12 @@ impl App {
         if !self.focus_mode && y >= self.cv.h - self.status_h() && b == 1 {
             let (sx, sw) = self.spell_hit();
             if x >= sx && x < sx + sw && !self.opts.read_only {
-                self.prefs_dialog(true);
+                match self.spell_missing.clone() {
+                    Some(code) if self.spell_state == SpellState::Unavailable => {
+                        self.offer_install(&code)
+                    }
+                    _ => self.spell_menu(sx, y),
+                }
             }
             return;
         }
@@ -3761,6 +4898,14 @@ impl App {
                         self.ed.select(Pos::new(p.line, 0), end);
                     }
                     _ => self.ed.set_cursor(p, m.shift),
+                }
+                if m.ctrl && count == 1 {
+                    let line = self.ed.doc.lines[p.line].clone();
+                    if let Some(t) = link_at(&line, p.col) {
+                        self.after_cursor();
+                        self.open_link(&t);
+                        return;
+                    }
                 }
                 self.drag = Drag::Editor;
                 self.after_cursor();
@@ -3996,7 +5141,7 @@ impl App {
                 };
                 self.x.answer_text(&e, &text);
             }
-            Event::SelectionNotify(e) => self.got_selection(e.property, e.selection),
+            Event::SelectionNotify(e) => self.got_selection(e.property, e.selection, e.target),
             Event::PropertyNotify(e) => {
                 if e.window == self.x.root && e.atom == self.x.atoms.niruwm_theme {
                     if self.prefs.theme == FOLLOW {
@@ -4010,7 +5155,12 @@ impl App {
                     let piece = self.x.take_piece();
                     if piece.is_empty() {
                         let data = self.incoming.take().unwrap_or_default();
-                        self.selection_text(&data);
+                        if std::mem::take(&mut self.incoming_image) {
+                            self.paste_to = None;
+                            self.paste_image(&data);
+                        } else {
+                            self.selection_text(&data);
+                        }
                     } else if let Some(buf) = &mut self.incoming {
                         buf.extend_from_slice(&piece);
                     }
@@ -4022,8 +5172,14 @@ impl App {
         }
     }
 
-    fn got_selection(&mut self, property: u32, selection: u32) {
+    fn got_selection(&mut self, property: u32, selection: u32, target: u32) {
         if property == x11rb::NONE {
+            if target == self.x.atoms.targets && self.paste_targets {
+                // No TARGETS answer: ask for text as before.
+                self.paste_targets = false;
+                self.x.request_text(selection);
+                return;
+            }
             self.paste_to = None;
             if selection == self.x.atoms.xdnd_selection {
                 self.finish_drop();
@@ -4033,9 +5189,78 @@ impl App {
         let Some(data) = self.x.take_selection() else {
             return;
         };
+        if target == self.x.atoms.targets && self.paste_targets {
+            self.paste_targets = false;
+            let atoms: Vec<u32> = data
+                .unwrap_or_default()
+                .chunks_exact(4)
+                .map(|c| u32::from_ne_bytes([c[0], c[1], c[2], c[3]]))
+                .collect();
+            let a = &self.x.atoms;
+            let text = [
+                a.utf8,
+                u32::from(AtomEnum::STRING),
+                a.text_plain,
+                a.text_plain_utf8,
+            ]
+            .iter()
+            .any(|t| atoms.contains(t));
+            if !text && atoms.contains(&a.image_png) {
+                self.x.request(selection, a.image_png);
+            } else {
+                self.x.request_text(selection);
+            }
+            return;
+        }
+        if target == self.x.atoms.image_png {
+            match data {
+                None => {
+                    self.incoming_image = true;
+                    self.incoming = Some(Vec::new());
+                }
+                Some(d) => {
+                    self.paste_to = None;
+                    self.paste_image(&d);
+                }
+            }
+            return;
+        }
         if selection == self.x.atoms.xdnd_selection {
             let paths = crate::x::parse_uris(&data.unwrap_or_default());
             self.finish_drop();
+            // Pictures dropped on a saved note are copied beside it and
+            // linked at the cursor.
+            let pictures: Vec<&PathBuf> = paths
+                .iter()
+                .filter(|p| {
+                    let l = p.to_string_lossy().to_lowercase();
+                    [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"]
+                        .iter()
+                        .any(|e| l.ends_with(e))
+                })
+                .collect();
+            if !pictures.is_empty() && self.editable() && self.overlays.is_empty() {
+                if let Some(note) = self.path.clone() {
+                    let mut links = Vec::new();
+                    for p in pictures {
+                        let ext = p
+                            .extension()
+                            .map(|e| e.to_string_lossy().to_lowercase())
+                            .unwrap_or_default();
+                        let stem = vault::stem(p);
+                        if let Ok(d) = std::fs::read(p) {
+                            match save_asset(&note, &d, &ext, Some(&stem)) {
+                                Ok(rel) => links.push(format!("![{stem}]({rel})")),
+                                Err(e) => self.notice("Drop a picture", &e),
+                            }
+                        }
+                    }
+                    if !links.is_empty() {
+                        self.insert_text(&links.join("\n"));
+                    }
+                    return;
+                }
+            }
             if let Some(p) = paths
                 .into_iter()
                 .find(|p| crate::dialogs::text_file(&p.to_string_lossy()))
@@ -4081,13 +5306,13 @@ impl App {
                 } else {
                     SpellState::Unavailable
                 };
+                if let Some(d) = &d {
+                    self.dicts.insert(d.name.clone(), d.clone());
+                }
                 self.spell_dict = d;
                 self.spell_hint = hint;
                 self.spell_deferred = false;
                 self.spell_pass();
-            }
-            Msg::SpellChecked => {
-                self.spell_inflight = false;
             }
             Msg::Scan(found, root) => {
                 if let Some(Overlay::Picker(p, PickKind::QuickOpen(c))) = self.overlays.last_mut() {
@@ -4127,6 +5352,101 @@ impl App {
                 if gen == self.render_gen && self.previewing {
                     self.pv.set_html(&r.html, r.headings, key);
                 }
+            }
+            Msg::Search(gen, hits) => {
+                if gen != self.search_gen {
+                    return;
+                }
+                let items = self.hit_items(&hits);
+                if let Some(Overlay::Picker(p, PickKind::Search(..))) = self.overlays.last_mut() {
+                    let n = items.len();
+                    p.set_items(items);
+                    p.status = Some(match n {
+                        0 => "No note has that".into(),
+                        1 => "1 hit".into(),
+                        n if n >= 400 => "400 hits or more: add a word".into(),
+                        n => format!("{n} hits"),
+                    });
+                }
+            }
+            Msg::Hits(name, hits) => {
+                let items = self.hit_items(&hits);
+                if let Some(Overlay::Picker(p, PickKind::Hits)) = self.overlays.last_mut() {
+                    let n = items.len();
+                    p.set_items(items);
+                    p.status = Some(match n {
+                        0 => format!("No other note links to {name}"),
+                        1 => "1 link".into(),
+                        n => format!("{n} links"),
+                    });
+                }
+            }
+            Msg::Tags(tags) => {
+                if let Some(Overlay::Picker(p, PickKind::Tags)) = self.overlays.last_mut() {
+                    let empty = tags.is_empty();
+                    p.set_items(
+                        tags.into_iter()
+                            .map(|(t, n)| (format!("{t}   ({n})"), t))
+                            .collect(),
+                    );
+                    p.status = Some(if empty {
+                        "No #tags in the notes yet".into()
+                    } else {
+                        "Enter searches the notes with the tag".into()
+                    });
+                }
+            }
+            Msg::Installed(code, r) => {
+                self.spell_state = SpellState::Starting;
+                match r {
+                    Ok(msg) => {
+                        self.prefs.spell_enabled = true;
+                        self.save_settings();
+                        self.dicts.clear();
+                        self.init_spell();
+                        self.flash_for(
+                            &format!(
+                                "{} spell checking is on ({msg})",
+                                spell::language_name(&code)
+                            ),
+                            6000,
+                        );
+                    }
+                    Err(e) => {
+                        self.init_spell();
+                        if e != "cancelled" {
+                            self.notice(
+                                "Spell checking was not installed",
+                                &format!(
+                                    "{e}.\n\nChoose For me only to download the dictionary without a password, or run nirux spell install {code} in a terminal."
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+            Msg::Exported(r) => match r {
+                Ok(p) => {
+                    let name = p
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    self.flash_for(&format!("Exported {name}"), 5000);
+                }
+                Err(e) => {
+                    self.flash = None;
+                    self.notice("Export failed", &e);
+                }
+            },
+            Msg::Links(n) => {
+                self.flash_for(
+                    &match n {
+                        0 => "No links needed updating".to_string(),
+                        1 => "Updated the links in 1 note".to_string(),
+                        n => format!("Updated the links in {n} notes"),
+                    },
+                    4000,
+                );
             }
         }
         self.dirty = true;
@@ -4656,6 +5976,81 @@ impl App {
             x += w + self.s(4);
         }
     }
+}
+
+/// The link at byte `col` of a line: `wiki:Name` for `[[Name]]`, the
+/// target of `[text](target)`, or a web address.
+fn link_at(line: &str, col: usize) -> Option<String> {
+    let col = col.min(line.len());
+    // [[wiki]]
+    let mut from = 0;
+    while let Some(i) = line[from..].find("[[").map(|i| i + from) {
+        let Some(j) = line[i + 2..].find("]]").map(|j| j + i + 2) else {
+            break;
+        };
+        if col >= i && col <= j + 2 {
+            let inner = &line[i + 2..j];
+            let (target, _) = inner.split_once('|').unwrap_or((inner, ""));
+            return Some(format!("wiki:{}", target.trim()));
+        }
+        from = j + 2;
+    }
+    // [text](target)
+    let mut from = 0;
+    while let Some(i) = line[from..].find('[').map(|i| i + from) {
+        let Some(k) = line[i..].find("](").map(|k| k + i) else {
+            break;
+        };
+        let Some(e) = line[k + 2..].find(')').map(|e| e + k + 2) else {
+            break;
+        };
+        if col >= i && col <= e {
+            let t = line[k + 2..e].trim();
+            let t = t.split_once(" \"").map_or(t, |(a, _)| a);
+            return Some(t.trim_matches(['<', '>']).to_string());
+        }
+        from = e + 1;
+    }
+    // A web address under the cursor.
+    let start = line[..col].rfind(char::is_whitespace).map_or(0, |i| i + 1);
+    let end = line[col..]
+        .find(char::is_whitespace)
+        .map_or(line.len(), |i| i + col);
+    let w = line[start..end].trim_matches(|c: char| "<>()[],.;\"'".contains(c));
+    if w.starts_with("http://") || w.starts_with("https://") {
+        return Some(w.to_string());
+    }
+    None
+}
+
+/// Store `data` in `NOTE.assets/` beside `note` (a new name when taken)
+/// and return the link target relative to the note.
+fn save_asset(note: &Path, data: &[u8], ext: &str, name: Option<&str>) -> Result<String, String> {
+    let stem = crate::vault::stem(note);
+    let dir_name = format!("{stem}.assets");
+    let dir = note
+        .parent()
+        .map(|d| d.join(&dir_name))
+        .ok_or("the note has no folder")?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let base = name
+        .map(|n| n.to_string())
+        .unwrap_or_else(|| format!("pasted-{}", files::local_time("%Y%m%d-%H%M%S")));
+    let mut file = format!("{base}.{ext}");
+    let mut n = 2;
+    while dir.join(&file).exists() {
+        file = format!("{base}-{n}.{ext}");
+        n += 1;
+    }
+    files::atomic_write_bytes(&dir.join(&file), data)
+        .map_err(|e| format!("{}: {e}", dir.join(&file).display()))?;
+    let enc = |s: &str| {
+        s.replace('%', "%25")
+            .replace(' ', "%20")
+            .replace('(', "%28")
+            .replace(')', "%29")
+    };
+    Ok(format!("{}/{}", enc(&dir_name), enc(&file)))
 }
 
 fn expand(s: &str) -> String {

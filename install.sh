@@ -20,7 +20,6 @@ DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
 APPDIR="$DATA/applications"
 ICONDIR="$DATA/icons/hicolor/scalable/apps"
 BASE="$DATA/nirunote"
-DICT_DIR="$HOME/.local/share/nirunote/dictionaries"
 MODE=auto
 
 for arg in "$@"; do
@@ -124,31 +123,16 @@ if [ -d "$BASE/releases" ] || [ -L "$BASE/current" ]; then
     say 'Removed the NIRUNOTE 0.x (Python) releases; settings and notes are kept.'
 fi
 
-# Spell checking: a user-local Swedish dictionary when Hunspell is there and
-# no working one is found (no sudo). Hunspell itself is optional.
-spell_sv_ok() {
-    need hunspell || return 1
-    [ -s "$DICT_DIR/sv_SE.dic" ] && [ -s "$DICT_DIR/sv_SE.aff" ] || return 1
-    [ "$(printf 'Hej\nasdasdasd\n' | hunspell -d "$DICT_DIR/sv_SE" -l 2>/dev/null || :)" = asdasdasd ]
-}
-fetch() {
-    rm -f "$2.tmp"
-    if need curl; then curl -fsSL "$1" -o "$2.tmp" && mv "$2.tmp" "$2"
-    elif need wget; then wget -q "$1" -O "$2.tmp" && mv "$2.tmp" "$2"
-    else return 1; fi
-}
-if need hunspell && ! spell_sv_ok; then
-    mkdir -p "$DICT_DIR"
-    say 'Preparing a user-local Swedish spelling dictionary…'
-    raw=https://raw.githubusercontent.com/yeager/hunspell-sv/main
-    fetch "$raw/sv_SE.dic" "$DICT_DIR/sv_SE.dic" || :
-    fetch "$raw/sv_SE.aff" "$DICT_DIR/sv_SE.aff" || :
-    fetch "$raw/LICENSE" "$DICT_DIR/LICENSE-hunspell-sv.txt" || :
-fi
-if spell_sv_ok; then
+# Spell checking: NIRUNOTE checks spelling itself and needs only a
+# dictionary. When no Swedish one is found (the distribution's hunspell-sv
+# is preferred), download the pinned, checksummed LibreOffice dictionary into
+# ~/.local/share/nirunote/dictionaries. No sudo.
+if "$BINDIR/nirunote" --spell-status 2>/dev/null | grep -q '^sv_'; then
     say 'Swedish spell checking: OK'
-elif ! need hunspell; then
-    say 'Spell checking is optional: install hunspell (and a dictionary) to enable it.'
+elif "$BINDIR/nirunote" --install-spelling sv --user >/dev/null 2>&1; then
+    say 'Swedish spell checking: dictionary downloaded'
+else
+    say 'Swedish spell checking: no dictionary yet (nirux spell install sv, or nirunote --install-spelling sv)'
 fi
 
 if need update-desktop-database; then update-desktop-database "$APPDIR" >/dev/null 2>&1 || :; fi

@@ -1,3 +1,52 @@
+## 1.4.0 (2026-12-20): Notes folder, built-in spelling, export
+
+- **Spell checking needs only a dictionary.** NIRUNOTE reads Hunspell
+  dictionaries itself with spellbook (pure Rust); the `hunspell` program is
+  no longer used. Swedish loads in about 30 ms in a worker after the first
+  frame. The language is detected per note (Swedish or English) or chosen
+  per note in the new spelling menu (click the spelling text in the status
+  line, or Edit, Spelling) and remembered for the file. The setting
+  `spell_language` is now `auto` by default; an earlier `sv_SE` moves to
+  `auto` once.
+- **One-click install of Swedish (and English) spelling.** "Spelling:
+  Swedish not installed, click to install" offers Install (the package
+  through pkexec's graphical password prompt: `hunspell hunspell-sv` on
+  Debian and Void; Arch has no Swedish package, so the pinned LibreOffice
+  25.8.3.2 dictionary is downloaded and its SHA-256 checked) or For me only
+  (the same download into `~/.local/share/nirunote/dictionaries`, no
+  password). From a terminal: `nirunote --install-spelling sv [--user]`;
+  newer NIRUX releases also have `nirux spell install sv`. Verified in
+  Debian trixie and bookworm, Arch and Void containers. New
+  `--check-spelling FILE` and `--spell-status`. `install.sh` now downloads
+  the pinned dictionary instead of an unpinned one, and only when no
+  Swedish dictionary is found.
+- **Notes folder** (`~/Notes`, Preferences): today's note (`Ctrl+D`,
+  `--daily`), `[[wiki links]]` with a note list on `[[`, follow with
+  `Ctrl+Enter` or `Ctrl`+click (a new name makes the note), headings and
+  labels in links, backlinks (`Ctrl+Shift+B`), tags, search over every note
+  as you type (`Ctrl+Alt+F`, `--search`), templates with placeholders
+  (`Ctrl+Alt+N`, Insert template; Daily and Meeting made the first time),
+  and updating links when a note is renamed. A new Notes menu.
+- **Tables**: insert or align (`Ctrl+Alt+T`), `Tab` / `Shift+Tab` between
+  cells, a new row after the last cell or with `Ctrl+Alt+Enter`, add and
+  delete rows and columns.
+- **Pictures**: paste a picture from the clipboard (saved in
+  `NOTE.assets/`, linked at the cursor); dropped picture files are copied
+  there too.
+- **Export** to PDF, HTML and DOCX, in the window (File, Export) and with
+  `--export FORMAT FILE [-o OUT]`, in Rust without LibreOffice: the PDF from
+  the Preview layout with embedded font subsets, links, an outline and page
+  numbers; HTML as one file with the pictures inside; DOCX with Word's
+  styles, lists, tables, links and pictures.
+- Tests: unit tests for the dictionary, detection, package names, the
+  notes folder, tables and the three exports; the X11 test now installs a
+  dictionary through a stand-in pkexec, checks and corrects a word, and
+  drives today's note, a wiki link, backlinks, search, a table, a pasted
+  picture and an export.
+- Size and speed: release binary 5,143,512 to 5,910,488 bytes; first frame
+  unchanged; RSS 11.6 to 12.2 MB without a dictionary, 17.2 MB with the
+  Swedish dictionary in memory (it used to be a separate hunspell process).
+
 ## 1.2.0 (2026-12-07): The suite's key standard and HiDPI
 
 - **Follow NIRUX follows the window manager's theme**, not the terminal's

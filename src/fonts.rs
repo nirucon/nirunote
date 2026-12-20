@@ -509,6 +509,18 @@ impl Fonts {
         r
     }
 
+    /// For the PDF writer: the font that draws `c` in `face` (a fallback
+    /// font when the face lacks it), the glyph, the character actually
+    /// drawn (an icon may become its old symbol) and whether the face is a
+    /// slanted upright font.
+    pub fn glyph_for(&mut self, face: u8, c: char) -> Option<(FontRef<'static>, u16, char, bool)> {
+        let c = self.icon(face, c);
+        let slant = self.is_upright_italic(face);
+        let (f, _) = self.font_for(face, c)?;
+        let id = f.glyph_id(c).0;
+        Some((f, id, c, slant))
+    }
+
     /// True when the italic `face` is the upright font of its family
     /// (Nirufont Sans has no italic): it is then slanted when drawn.
     fn is_upright_italic(&mut self, face: u8) -> bool {

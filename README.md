@@ -4,7 +4,7 @@ Minimal, keyboard-oriented Markdown editor with a styled preview.
 
 **Status: beta** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
 
-**Version:** 1.0.0
+**Version:** 1.4.0
 
 ![NIRUNOTE](docs/screenshots/main.png)
 
@@ -12,7 +12,11 @@ Minimal, keyboard-oriented Markdown editor with a styled preview.
 
 NIRUNOTE is the small, quiet editor I write notes and documentation in. It
 edits plain Markdown files, shows a styled preview, and stays out of the way:
-no accounts, no cloud, no database.
+no accounts, no cloud, no database. Since 1.4 it is also a notes app: a
+notes folder with today's note, `[[links]]` between notes, backlinks, tags,
+templates and fast search over every note, Swedish and English spell
+checking that installs with one click, table editing, pasted pictures and
+export to PDF, HTML and Word, all in the same small program.
 
 Since 1.0 it is one small static Rust program that draws its own window on
 X11 (x11rb and a software canvas, like NIRUFM and NIRUTERM): no Qt, no
@@ -34,6 +38,20 @@ Measured on othala in the same private Xvfb with the same document
 | Its Preview | | ready after 0.7 s, 47 MB |
 
 The caret does not blink, so an idle window wakes up only for events.
+
+1.4.0 against 1.3.0, both static release builds, seven runs each in the same
+Xvfb on othala (medians; othala was on the balanced power profile, which
+makes the first frame slower than in the table above):
+
+| | 1.3.0 | 1.4.0 |
+|---|---|---|
+| First frame | 67 to 69 ms | 68 ms (72 ms with the Swedish dictionary installed) |
+| Memory (RSS), no dictionary | 11.6 MB | 12.2 MB |
+| Memory (RSS), Swedish dictionary loaded | (Hunspell ran as a separate process) | 17.2 MB, in process |
+| Release binary | 5,143,512 bytes | 5,910,488 bytes |
+
+The dictionary is read by a worker after the first frame (about 30 ms for
+Swedish), so it does not delay the window.
 
 ## Features
 
@@ -68,10 +86,53 @@ The caret does not blink, so an idle window wakes up only for events.
 - Writing helpers: list and quote continuation on `Enter` (an empty item
   ends the list), `Tab` / `Shift+Tab` indent list items, bold, italic,
   links, checkboxes, bullets, numbers and quotes from the keyboard.
-- Local spell checking with Hunspell when it and a dictionary are installed,
-  with suggestions, "Add to dictionary" and "Ignore" in the context menu;
-  the status line says exactly what is missing ("Spelling: unavailable
-  (install hunspell-sv)") and opens the spelling settings when clicked.
+- **Spell checking, Swedish and English, built in.** NIRUNOTE checks the
+  spelling itself (the Hunspell format, read by the pure Rust
+  [spellbook](https://github.com/helix-editor/spellbook)); it needs only a
+  dictionary, not the `hunspell` program. The language is detected per note
+  (Swedish or English, from the words in it) or chosen per note from the
+  spelling menu, and remembered for that file. When the dictionary is
+  missing, the status line says "Spelling: Swedish not installed, click to
+  install"; one click offers **Install** (the distribution's package with a
+  graphical password prompt through pkexec: `hunspell-sv` on Debian and
+  Void; on Arch, which has no Swedish package, the pinned LibreOffice
+  dictionary is downloaded and checked) or **For me only** (the same pinned,
+  checksummed download into your home folder, no password). The same from
+  a terminal: `nirux spell install sv` with NIRUX, or
+  `nirunote --install-spelling sv`. Suggestions, "Add to dictionary" and
+  "Ignore" are in the context menu.
+- **A notes folder** (`~/Notes` by default, set in Preferences):
+  - **Today's note** (`Ctrl+D`, `nirunote --daily`): `Daily/YYYY-MM-DD.md`
+    from the `Templates/Daily.md` template, with links to yesterday and
+    tomorrow.
+  - **`[[Wiki links]]`**: typing `[[` lists the notes to link to (a new
+    name makes the note when the link is followed); `[[Note#Heading]]` and
+    `[[Note|label]]` work too. `Ctrl+Enter` or `Ctrl`+click follows the link
+    under the cursor (also Markdown links and web addresses); in the Preview
+    a wiki link is an ordinary link. Renaming a note offers to update the
+    links to it.
+  - **Backlinks** (`Ctrl+Shift+B`): the notes that link to this one, at the
+    line. **Tags**: every `#tag` with its count; Enter searches for it.
+  - **Search notes** (`Ctrl+Alt+F`, `nirunote --search TEXT`): every word
+    (or `"a phrase"`) in any note, names first, results as you type, Enter
+    opens the note at the line with the word selected.
+  - **Templates** (`Ctrl+Alt+N` new note from a template, or Insert
+    template): the notes in `Templates/`, with `{{title}}`, `{{date}}`,
+    `{{time}}`, `{{weekday}}`, `{{yesterday}}`, `{{tomorrow}}` and
+    `{{cursor}}`. A Daily and a Meeting template are made the first time.
+- **Tables**: `Ctrl+Alt+T` inserts a table, or aligns the one under the
+  cursor; `Tab` / `Shift+Tab` move between cells (selecting the cell's
+  text, and `Tab` after the last cell adds a row), `Ctrl+Alt+Enter` adds a
+  row; add or delete rows and columns from Edit, Table.
+- **Pictures**: a picture pasted from the clipboard (`Ctrl+V`, for example
+  a screenshot) is saved beside the note in `NOTE.assets/` and linked at
+  the cursor; dropped picture files are copied there the same way.
+- **Export** to PDF, HTML and Word (DOCX) from File, Export, or
+  `nirunote --export pdf FILE`, without LibreOffice or any other program:
+  the PDF is laid out like the Preview (A4, Nirufont embedded as subsets,
+  clickable links, an outline from the headings, page numbers), the HTML is
+  one file with the pictures inside, and the DOCX uses Word's own heading,
+  list, code, quote and table styles.
 - Crash recovery: snapshots are written only after real edits (about 2 s
   after typing stops, at most every 10 s), and after a crash you get Restore
   / Discard / Compare. Nothing is written while idle.
@@ -95,9 +156,12 @@ The caret does not blink, so an idle window wakes up only for events.
 - `fc-match` (fontconfig) to find the fonts: Nirufont Mono and Nirufont
   Sans (installed by NIRUX), else the `monospace` and `sans-serif` fonts;
   DejaVu is used when fontconfig is missing.
-- Optional: `hunspell` and a dictionary for spell checking, `curl` or
-  `wget` for remote images in the Preview and for the installer,
-  `xdg-open` for web links and "Open containing folder".
+- Optional: a Hunspell dictionary for spell checking (the `hunspell-sv`
+  package, or the one-click install; the `hunspell` program is not needed),
+  `curl` or `wget` for remote images in the Preview, for the installer and
+  for the dictionary download, `pkexec` (polkit) for the graphical install
+  of a dictionary package, `xdg-open` for web links and "Open containing
+  folder".
 
 ## Installation
 
@@ -133,10 +197,9 @@ The installer:
 4. removes a NIRUNOTE 0.x (Python) installation's releases under
    `~/.local/share/nirunote` (settings, the scratchpad, recovery data and
    dictionaries stay);
-5. when Hunspell is installed, downloads a user-local Swedish dictionary
-   (from [yeager/hunspell-sv](https://github.com/yeager/hunspell-sv), with its
-   license) to `~/.local/share/nirunote/dictionaries/` if none works yet. No
-   `sudo` is used anywhere.
+5. when no Swedish dictionary is found, downloads the pinned LibreOffice
+   Swedish dictionary (checked against its SHA-256, with its license) to
+   `~/.local/share/nirunote/dictionaries/`. No `sudo` is used anywhere.
 
 Review `install.sh` before running it.
 
@@ -160,6 +223,12 @@ nirunote --scratchpad    # open the scratchpad note
 nirunote --preview FILE.md                  # start in the Preview
 nirunote FILE.md --read-only                # viewer: Preview, no editing or saving
 nirunote FILE.md --heading "Key bindings"   # open at a heading (title or anchor)
+nirunote --daily                            # today's note in the notes folder
+nirunote --search "kitchen"                 # search every note
+nirunote --export pdf FILE.md               # FILE.pdf (also html, docx; -o OUT)
+nirunote --check-spelling FILE.md           # list unknown words (--lang sv_SE)
+nirunote --install-spelling sv              # the dictionary package (sudo), or --user
+nirunote --spell-status                     # the dictionaries NIRUNOTE finds
 nirunote --version
 nirunote --help
 ```
@@ -187,7 +256,15 @@ match it.
 | `Ctrl+B` / `Ctrl+I` / `Ctrl+K` | Bold / italic / link |
 | `Ctrl+Shift+X` | Toggle checkbox |
 | `Ctrl+Shift+8` / `Ctrl+Shift+7` / `Ctrl+Shift+.` | Bullet list / numbered list / quote |
-| `Tab` / `Shift+Tab` | Indent / outdent a list item |
+| `Tab` / `Shift+Tab` | Indent / outdent a list item; next / previous table cell |
+| `Ctrl+D` | Today's note |
+| `Ctrl+Alt+F` | Search notes |
+| `Ctrl+Shift+B` | Backlinks |
+| `Ctrl+Alt+N` | New note from a template |
+| `[[` | Link to a note (a list of notes) |
+| `Ctrl+Enter` / `Ctrl`+click | Follow the link under the cursor |
+| `Ctrl+Alt+T` | Insert a table, or align the table under the cursor |
+| `Ctrl+Alt+Enter` | Add a table row |
 | `Ctrl+G` / `Ctrl+Shift+O` | Go to heading / outline |
 | `Alt+Left` | Back after following a link in the Preview |
 | `Ctrl+Shift+P` | Command palette |
@@ -216,6 +293,13 @@ gets the symbols. The size is in points
 (17 by default) and follows the suite's HiDPI scale: `NIRU_UI_SCALE`, else
 `ui_scale` in `~/.config/niruwm/appearance.toml`, else `Xft.dpi`.
 
+The notes folder is `~/Notes` unless Preferences says otherwise (the
+`vault` key). Spelling: the spelling menu (click the spelling text in the
+status line, or Edit, Spelling) turns it on or off, sets the language for
+the note or back to automatic, and installs Swedish or English. The
+`spell_language` setting is `auto` by default; 1.4 moves a 1.x `sv_SE`
+setting to `auto` once.
+
 ## Files and paths
 
 | Path | Purpose |
@@ -227,19 +311,24 @@ gets the symbols. The size is in points
 | `~/.local/state/nirunote/scratchpad.md` | The scratchpad note |
 | `~/.local/state/nirunote/snapshots/` | The last five versions before a save |
 | `~/.local/state/nirunote/launcher.log` | Why a window could not start |
-| `~/.local/share/nirunote/dictionaries/` | User-local Hunspell dictionary and `personal.txt` |
+| `~/.local/share/nirunote/dictionaries/` | User-local Hunspell dictionaries (checked first) and `personal.txt` |
+| `/usr/share/hunspell`, `/usr/share/myspell/dicts` | System dictionaries |
+| `~/Notes/` | The notes folder: `Daily/`, `Templates/`, your notes |
+| `NOTE.assets/` beside a note | Pictures pasted or dropped into it |
 | `~/.cache/nirunote/fonts` | Font paths found by fontconfig (asked again after fontconfig's caches change, so a font installed later is used) |
 
-Documents stay local and are never uploaded. Hunspell runs as a local
-subprocess. The only network access is the installer's downloads and remote
-images in the Preview (which can be turned off).
+Documents stay local and are never uploaded. Spell checking runs inside
+NIRUNOTE. The only network access is the installer's downloads, the
+dictionary download when you choose it, and remote images in the Preview
+(which can be turned off).
 
 ## Troubleshooting
 
-- **"Spelling: unavailable".** Install `hunspell` and a dictionary
-  (`hunspell-sv`, `hunspell-en-us` or your distribution's equivalent);
-  system dictionaries are found as well as the user-local one. The status
-  text is clickable.
+- **"Spelling: Swedish not installed, click to install".** Click it and
+  choose Install or For me only, or run `nirux spell install sv` (NIRUX) or
+  `nirunote --install-spelling sv` in a terminal. `nirunote --spell-status`
+  lists the dictionaries it finds. When Install says there is no password
+  prompt, no polkit agent is running: use For me only or the terminal.
 - **The window does not start.** Run `nirunote --version`, then `nirunote`
   in a terminal, and check `~/.local/state/nirunote/launcher.log`.
 - **A recovery prompt after a crash.** Choose Compare first if you are unsure

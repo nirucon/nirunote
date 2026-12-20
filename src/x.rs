@@ -39,6 +39,7 @@ pub struct Atoms {
     pub window_type: Atom,
     pub type_normal: Atom,
     pub type_utility: Atom,
+    pub image_png: Atom,
 }
 
 struct Shm {
@@ -125,6 +126,7 @@ impl X {
             "_NET_WM_WINDOW_TYPE",
             "_NET_WM_WINDOW_TYPE_NORMAL",
             "_NET_WM_WINDOW_TYPE_UTILITY",
+            "image/png",
         ];
         let cookies: Vec<_> = names
             .iter()
@@ -162,6 +164,7 @@ impl X {
             window_type: v[26],
             type_normal: v[27],
             type_utility: v[28],
+            image_png: v[29],
         };
         let _ = atom;
         let win = c.generate_id()?;
@@ -620,6 +623,18 @@ impl X {
             .ok()
             .and_then(|c| c.reply().ok())
             .is_some_and(|r| r.owner == self.win)
+    }
+
+    /// Ask a selection for `target` (TARGETS, image/png, ...).
+    pub fn request(&self, which: Atom, target: Atom) {
+        let _ = self.c.convert_selection(
+            self.win,
+            which,
+            target,
+            self.atoms.sel_prop,
+            x11rb::CURRENT_TIME,
+        );
+        let _ = self.c.flush();
     }
 
     /// Ask for text from a selection (CLIPBOARD or PRIMARY); the answer is

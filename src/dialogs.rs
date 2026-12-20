@@ -524,6 +524,8 @@ pub enum Filter {
     Terms,
     /// Every term, ranked by where they occur, at most 200 shown.
     Ranked,
+    /// No filtering here: the owner fills the list (search results).
+    Off,
 }
 
 pub struct Picker {
@@ -537,6 +539,8 @@ pub struct Picker {
     mode: Filter,
     rows_visible: usize,
     list_rect: Rect,
+    /// Enter with no match picks the typed text itself.
+    pub allow_new: bool,
 }
 
 pub enum PickOut {
@@ -560,6 +564,7 @@ impl Picker {
             mode,
             rows_visible: 10,
             list_rect: Rect::default(),
+            allow_new: false,
         };
         p.refilter();
         p
@@ -574,6 +579,9 @@ impl Picker {
         let q = self.filter.text.to_lowercase();
         let terms: Vec<&str> = q.split_whitespace().collect();
         match self.mode {
+            Filter::Off => {
+                self.shown = (0..self.items.len()).collect();
+            }
             Filter::Terms => {
                 self.shown = (0..self.items.len())
                     .filter(|i| {
@@ -595,7 +603,11 @@ impl Picker {
                     })
                     .collect();
                 ranked.sort();
-                self.status = Some(format!("{} match(es)", ranked.len()));
+                self.status = Some(if ranked.is_empty() && self.allow_new {
+                    format!("Enter links to a new note \"{}\"", self.filter.text.trim())
+                } else {
+                    format!("{} match(es)", ranked.len())
+                });
                 self.shown = ranked.into_iter().take(200).map(|r| r.2).collect();
             }
         }
@@ -610,6 +622,9 @@ impl Picker {
             Key::Enter => {
                 return match self.shown.get(self.sel) {
                     Some(i) => PickOut::Pick(self.items[*i].1.clone()),
+                    None if self.allow_new && !self.filter.text.trim().is_empty() => {
+                        PickOut::Pick(self.filter.text.trim().to_string())
+                    }
                     None => PickOut::None,
                 }
             }

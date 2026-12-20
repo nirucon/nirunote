@@ -17,8 +17,15 @@ NIRUFM and NIRUTERM. Read `README.md`, `RELEASE-CONTRACT.md` and
 - `preview.rs`: lays the HTML subset out on the canvas; `images.rs` decodes
   images.
 - `settings.rs`: the Qt `QSettings` INI file; `files.rs`: load, atomic save,
-  snapshots, recovery; `spell.rs`: Hunspell; `theme.rs`: palettes and Follow
-  NIRUX; `fonts.rs`, `canvas.rs`, `x.rs`, `ui.rs`, `dialogs.rs`, `logo.rs`.
+  snapshots, recovery; `spell.rs`: dictionaries read with spellbook (no
+  hunspell process), language detection, the install (packages per
+  distribution, pkexec, the pinned checksummed download); `theme.rs`:
+  palettes and Follow NIRUX; `fonts.rs`, `canvas.rs`, `x.rs`, `ui.rs`,
+  `dialogs.rs`, `logo.rs`.
+- `vault.rs`: the notes folder (notes, search, wiki links, backlinks, tags,
+  templates, the daily note); `table.rs`: Markdown table editing.
+- `export.rs`: HTML and DOCX (own ZIP writer); `pdf.rs`: PDF from the
+  Preview layout (TrueType subsets, links, outline). No external programs.
 
 ## Rules
 

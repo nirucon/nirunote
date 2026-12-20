@@ -908,20 +908,6 @@ impl Editor {
         st
     }
 
-    /// The words of the text the spell checker should know about.
-    pub fn words(&self) -> std::collections::HashSet<String> {
-        let mut out = std::collections::HashSet::new();
-        for (i, l) in self.doc.lines.iter().enumerate() {
-            if matches!(self.kind(i), LineKind::Code | LineKind::Fence) {
-                continue;
-            }
-            for m in word_re().find_iter(l).flatten() {
-                out.insert(m.as_str().to_string());
-            }
-        }
-        out
-    }
-
     /// The word under a position (for spelling suggestions).
     pub fn word_at(&self, p: Pos) -> Option<(Pos, Pos, String)> {
         let line = &self.doc.lines[p.line];

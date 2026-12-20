@@ -3,7 +3,9 @@
 # editing and saving, undo, recovery after a crash, find and replace, the
 # Markdown helpers, Preview, links and Back, Quick Open, Outline, the
 # read-only viewer with --heading, the scratchpad, settings in the Qt file,
-# the clipboard, the unsaved-changes prompt and the session handoff.
+# the clipboard, the unsaved-changes prompt, spelling and its install, the
+# notes folder (daily note, links, backlinks, search, tables, pictures,
+# export) and the session handoff.
 # Usage: tests/xvfb.sh PATH/TO/nirunote [DISPLAY_NUMBER]
 set -eu
 BIN=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
@@ -208,32 +210,107 @@ k ctrl+s
 quit
 echo "viewer and scratchpad ok"
 
-# --- Spelling through Hunspell (a stand-in that knows one wrong word) -------
-mkdir -p "$SB/bin" "$HOME/.local/share/nirunote/dictionaries"
-cat > "$SB/bin/hunspell" <<'H'
+# --- Spelling: a missing dictionary is offered, the install goes through
+# pkexec (a stand-in here), then a tiny real dictionary checks and suggests.
+mkdir -p "$SB/bin" "$SB/sys"
+printf 'ID=debian\n' > "$SB/os-release"
+cat > "$SB/bin/pkexec" <<H
 #!/bin/sh
-mode=$3
-while IFS= read -r w; do
-    case "$mode" in
-        -l) case "$w" in asdasdasd | wrongg) echo "$w" ;; esac ;;
-        -a) case "$w" in wrongg) echo "& wrongg 1 0: wrong" ;; *) echo "*" ;; esac ;;
-    esac
-done
+echo "\$*" > "$SB/pkexec.args"
+printf 'SET UTF-8\n' > "$SB/sys/sv_SE.aff"
+printf '2\nhej\nwrong\n' > "$SB/sys/sv_SE.dic"
 H
-chmod +x "$SB/bin/hunspell"
-: > "$HOME/.local/share/nirunote/dictionaries/sv_SE.dic"
-: > "$HOME/.local/share/nirunote/dictionaries/sv_SE.aff"
-export PATH="$SB/bin:$PATH"
+chmod +x "$SB/bin/pkexec"
+export PATH="$SB/bin:$PATH" NIRUNOTE_SYSTEM_DICTS="$SB/sys" NIRUNOTE_OS_RELEASE="$SB/os-release"
 start --new
-sleep 0.5
-[ "$(j spell)" = "Spelling: sv" ] || fail "spelling status"
+[ "$(j spell)" = "Spelling: Swedish not installed, click to install" ] || fail "missing dictionary status"
+k ctrl+shift+p
+t "Install Swedish"
+k Return
+[ "$(j overlay)" = "form:Swedish spell checking" ] || fail "no install offer"
+k Return
+sleep 1
+grep -q 'apt-get install -y hunspell hunspell-sv' "$SB/pkexec.args" || fail "pkexec args: $(cat "$SB/pkexec.args")"
+[ "$(j spell)" = "Spelling: sv (auto)" ] || fail "spelling after install"
 t "Hej wrongg"
 sleep 0.8
 k Left Left shift+F10 Down Return
 [ "$(j text)" = "Hej wrong" ] || fail "spelling suggestion"
+"$BIN" --spell-status | grep -q "^sv_SE" || fail "--spell-status"
+printf 'hej wrongg\n' > "$SB/check.md"
+[ "$("$BIN" --check-spelling "$SB/check.md" 2>/dev/null)" = "1: wrongg" ] || fail "--check-spelling"
 k ctrl+q
 k Left Return
 echo "spelling ok"
+
+# --- The notes folder: today's note, [[links]], backlinks, search,
+# tables, a pasted picture and export. -------------------------------------
+NOTES="$HOME/Notes"
+start --daily
+today=$(date +%F)
+[ "$(j path)" = "$NOTES/Daily/$today.md" ] || fail "daily note $(j path)"
+[ -f "$NOTES/Templates/Meeting.md" ] || fail "templates not made"
+k ctrl+End
+t "Plan: [["
+[ "$(j overlay)" = "picker:Link to a note" ] || fail "no link picker"
+t "Kitchen plan"
+k Return
+case "$(j text)" in *"Plan: [[Kitchen plan]]"*) ;; *) fail "wiki link not inserted";; esac
+k ctrl+s
+k Left Left
+k ctrl+Return
+[ "$(j path)" = "$NOTES/Kitchen plan.md" ] || fail "following a new link $(j path)"
+t "budget #home"
+k ctrl+s
+k ctrl+shift+b
+sleep 0.6
+case "$(j picker_items)" in *"Daily/$today"*) ;; *) fail "backlinks: $(j picker_items)";; esac
+k Escape
+k ctrl+alt+f
+t "budget"
+sleep 0.8
+case "$(j picker_items)" in *"Kitchen plan:3"*) ;; *) fail "search: $(j picker_items)";; esac
+k Escape
+# A table: insert, Tab between cells (a new row at the end), align.
+k ctrl+End Return
+k ctrl+alt+t
+t "Item"
+k Tab
+t "Cost"
+k Tab Tab Tab Tab Tab
+t "Oven"
+k Tab
+t "900"
+k Tab Tab
+case "$(j text)" in *"| Item | Cost "*"| Oven | 900 "*) ;; *) fail "table: $(j text)";; esac
+k ctrl+s
+if command -v xclip >/dev/null 2>&1; then
+    python3 -c 'import zlib,struct,sys
+def c(t,d): return struct.pack(">I",len(d))+t+d+struct.pack(">I",zlib.crc32(t+d))
+open(sys.argv[1],"wb").write(b"\x89PNG\r\n\x1a\n"+c(b"IHDR",struct.pack(">IIBBBBB",2,2,8,2,0,0,0))+c(b"IDAT",zlib.compress(b"\0"+b"\xff\0\0"*2+b"\0"+b"\0\0\xff"*2))+c(b"IEND",b""))' "$SB/pic.png"
+    xclip -loops 3 -selection clipboard -t image/png -i "$SB/pic.png"
+    k ctrl+End Return
+    k ctrl+v
+    sleep 0.5
+    case "$(j text)" in *"![](Kitchen%20plan.assets/pasted-"*".png)") ;; *) fail "pasted picture: $(j text)";; esac
+    ls "$NOTES/Kitchen plan.assets/"pasted-*.png >/dev/null || fail "picture not saved"
+    k ctrl+s
+    echo "pasted picture ok"
+fi
+k ctrl+shift+p
+t "Export as HTML"
+k Return
+case "$(j overlay)" in chooser:Export*) ;; *) fail "no export chooser";; esac
+k Return
+sleep 1
+grep -q '>Oven<' "$NOTES/Kitchen plan.html" || fail "HTML export"
+quit
+"$BIN" --export pdf "$NOTES/Kitchen plan.md" >/dev/null || fail "PDF export"
+head -c 5 "$NOTES/Kitchen plan.pdf" | grep -q '%PDF-' || fail "not a PDF"
+"$BIN" --export docx "$NOTES/Kitchen plan.md" -o "$SB/k.docx" >/dev/null || fail "DOCX export"
+python3 -c 'import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None; assert b"Oven" in z.read("word/document.xml")' "$SB/k.docx" || fail "DOCX"
+echo "notes folder, links, search, tables, export ok"
+
 # --- Session handoff (NIRULINK): the dump names the note and the cursor;
 # a window started with that state opens the note at the same place. -----
 start "$DOC/showcase.md"
